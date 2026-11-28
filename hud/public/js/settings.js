@@ -285,6 +285,17 @@ export function createSettings({ onToast = () => {} } = {}) {
           : r.models
             ? `Model si vyberám sám a potichu. Ľahké veci (pozrieť poštu, kalendár) robím na ${esc(r.light ?? 'rýchlom modeli')}, ${r.normal ? `bežné na ${esc(r.normal)} ` : ''}a tvorbu či dlhú prácu na ${esc(r.heavy ?? 'najsilnejšom modeli')}. Ktorý práve beží, vidno malým písmom pri úlohe.`
             : 'Pri ľahkých veciach premýšľam krátko, pri náročných dôkladne. Vyberám si sám a potichu.'
+    // Which AI Jarvis thinks with: every one he can run on, the ones missing on this computer greyed out.
+    const brainOpts = d.brain?.options ?? []
+    const brainMissing = brainOpts.filter((o) => !o.installed)
+    const brainSeg = `<div class="st-seg" role="radiogroup" data-seg="brain">${brainOpts
+      .map((o) => `<button type="button" role="radio" aria-checked="${o.id === d.brain.id}" data-value="${esc(o.id)}" data-label="${esc(o.name)}"${d.brain.locked || d.brain.restarting || !o.installed ? ' disabled' : ''}>${esc(o.name)}</button>`)
+      .join('')}</div>`
+    const brainHint = d.brain?.locked
+      ? 'Voľbu drží súbor .env (JARVIS_AI).'
+      : d.brain?.restarting
+        ? 'Prepínam, o chvíľu som späť.'
+        : `${esc(d.brain?.plan ? `${d.brain.product}, ${d.brain.plan}.` : '')}${brainMissing.length ? ` ${esc(brainMissing.map((o) => `${o.name} (${o.product})`).join(' a '))} v tomto počítači ${brainMissing.length > 1 ? 'nie sú nainštalované' : 'nie je nainštalovaný'}.` : ''} Po prepnutí sa na chvíľu reštartujem.`
     const native = desk()?.native && desk().version >= 2
     // A window of the browser instead of the Mac app (a Mac without the developer tools to build it).
     const browserWindow = !native && new URLSearchParams(location.search).get('surface') === 'app'
@@ -318,7 +329,7 @@ export function createSettings({ onToast = () => {} } = {}) {
         ${row('Mesto', input('data-text="user.city"', d.user.city, 'napríklad Bratislava'), 'Kvôli počasiu.')}
         ${row('Narodeniny', `<input class="st-in" type="date" data-date="user.birthday" value="${/^\d{4}-/.test(d.user.birthday ?? '') ? esc(d.user.birthday) : ''}">`, 'V ten deň sa ozvem sám.')}`,
 
-      hlas: `<h3>Hlas</h3><p class="st-lead">${edge ? 'Klik na meno hlas vyberie, trojuholník ho prehrá.' : 'Prirodzené hlasy potrebujú program uv a internet. Teraz hovorí náhradný hlas počítača.'}</p>
+      hlas: `<h3>Hlas</h3><p class="st-lead">${edge ? 'Klik na meno hlas vyberie, trojuholník ho prehrá.' : 'Prirodzené hlasy potrebujú internet a pomocný program uv, ktorý si doinštalujem sám. Dovtedy hovorí náhradný hlas počítača, mužský alebo ženský podľa toho, čo má váš systém.'}</p>
         <div class="st-voice-list" role="radiogroup" aria-label="Hlas">${voices
           .map(
             (v) =>
@@ -328,12 +339,12 @@ export function createSettings({ onToast = () => {} } = {}) {
         ${row('Tempo', `<label class="st-range"><input type="range" data-range="rate" min="-20" max="40" step="2" value="${num(d.voice.rate, '%')}"><output>${esc(signed(num(d.voice.rate, '%'), ' %'))}</output></label>`)}
         ${row('Výška', `<label class="st-range"><input type="range" data-range="pitch" min="-20" max="20" step="1" value="${num(d.voice.pitch, 'Hz')}"><output>${esc(signed(num(d.voice.pitch, 'Hz'), ' Hz'))}</output></label>`)}`,
 
-      pocuvanie: `<h3>Počúvanie</h3><p class="st-lead">Podržte medzerník a hovorte. Mikrofón si beriem len vtedy a hneď ho vraciam, takže hovor v inej appke ostáva nerušený.</p>
+      pocuvanie: `<h3>Počúvanie</h3><p class="st-lead">Podržte medzerník a hovorte, alebo raz kliknite na kruh dole: počúvam, kým nedohovoríte. Mikrofón si beriem len vtedy a hneď ho vraciam, takže hovor v inej appke ostáva nerušený.</p>
         ${row('Rozpoznávanie reči', seg('stt', [['auto', 'Automaticky'], ['whisper', 'Whisper'], ['browser', 'Prehliadač']], stt.choice ?? 'auto', { disabled: stt.locked }), `<span class="${prep ? 'is-busy' : ''}">${sttLine}</span>${stt.locked ? ' Voľbu drží súbor .env (JARVIS_STT).' : ''}${prep && Number.isFinite(prep.pct) ? `<span class="st-progress"><i style="width:${Math.max(2, Math.min(100, prep.pct))}%"></i></span>` : ''}`, 'is-tall')}
         ${row('Ahoj Jarvis', toggle('data-toggle="wake"', d.wake.on, { disabled: !d.wake.available }), d.wake.available ? 'Stačí ma osloviť, netreba držať medzerník. Mikrofón je vtedy zapnutý stále, zvuk ostáva v počítači.' : 'Potrebuje Whisper v počítači.')}`,
 
       mozog: `<h3>Mozog</h3><p class="st-lead">Nemám vlastný model. Myslím cez predplatné, ktoré už máte.</p>
-        ${row('Bežím na', `<span class="st-val">${esc(d.brain?.name ?? 'Claude')}</span>`, esc(d.brain?.plan ? `${d.brain.product}, ${d.brain.plan}.` : ''))}
+        ${brainOpts.length > 1 ? row('Bežím na', brainSeg, brainHint, 'is-tall') : row('Bežím na', `<span class="st-val">${esc(d.brain?.name ?? 'Claude')}</span>`, esc(d.brain?.plan ? `${d.brain.product}, ${d.brain.plan}.` : ''))}
         ${row('Model podľa úlohy', seg('routing', [['auto', 'Automaticky'], ['heavy', 'Najsilnejší'], ['light', 'Najrýchlejší']], r.mode, { disabled: r.locked }), routeHint, 'is-tall')}`,
 
       pokoj: `<h3>Pokoj</h3><p class="st-lead">Kedy mám byť ticho.</p>
@@ -421,6 +432,10 @@ export function createSettings({ onToast = () => {} } = {}) {
         return save({ assistant: { gender: v }, voice: { id: null } })
       }
       if (name === 'routing') return save({ routing: v })
+      if (name === 'brain') {
+        onToast(`Prepínam na ${segBtn.dataset.label || v}. O chvíľu som späť.`)
+        return save({ brain: v })
+      }
       if (name === 'surface') return save({ surface: v })
       if (name === 'formal') return save({ user: { formal: v === 'true' } })
       if (name === 'stt') return save({ stt: v })

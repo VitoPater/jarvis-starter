@@ -23,6 +23,7 @@ import { initLinks } from './links.js'
 import { createUI } from './ui.js'
 import { createChat } from './chat.js'
 import { createSpeech } from './speech.js'
+import { tapOver } from './speech-end.js'
 import { createApi } from './api.js'
 import { createWake } from './wake.js'
 import { createJobs, demoJobs } from './jobs.js'
@@ -646,6 +647,7 @@ function onStatus(s) {
   if (!s) return
   status = s
   speech?.setLang(s.lang)
+  speech?.setGender(s.voiceGender)
   if (typeof s.film === 'boolean' && s.film !== film) setFilm(s.film, { remote: true })
   // Pripojila sa appka na ploche: karta v prehliadači stíchne.
   if (!ownsAudio() && speech?.speaking()) speech.stop()
@@ -874,6 +876,29 @@ const PTT_MIN_MS = 250
 const PTT_TAP_S = 0.35
 let ptt = null // {source: 'key'|'orb', since, toggle, ready, stopAsked}
 
+/**
+ * Tap to talk (a short click on the orb instead of a held key): Jarvis watches the recording and
+ * ends it once the user has finished speaking, or never started (speech-end.js decides).
+ */
+function tapWatch(p) {
+  p.toggle = true
+  p.tappedAt = now()
+  try {
+    if (!localStorage.getItem('jarvis.tapHint')) {
+      localStorage.setItem('jarvis.tapHint', '1')
+      ui.toast('Počúvam. Keď dohovoríte, odošlem to sám. Klik to pošle hneď.', { iconName: 'mic', ms: 4200 })
+    }
+  } catch {
+    // no storage in this window: no hint
+  }
+  const timer = setInterval(() => {
+    if (ptt !== p) return clearInterval(timer)
+    if (!tapOver({ t: now(), since: p.since, tappedAt: p.tappedAt, browser: p.browser === true, heardAt: p.heardAt, heard: p.browser || !p.ready ? null : speech.heard() })) return
+    clearInterval(timer)
+    pttStop()
+  }, 100)
+}
+
 async function pttStart(source) {
   speech.unlock()
   if (ptt) return
@@ -894,7 +919,11 @@ async function pttStart(source) {
       return ui.toast('Hlasové ovládanie je vypnuté (JARVIS_STT=off).', { kind: 'warn', iconName: 'mic' })
     }
     ptt.browser = true
-    const started = speech.recogStart((text) => (voice.heard = text))
+    const p = ptt
+    const started = speech.recogStart((text) => {
+      if (text && text !== voice.heard) p.heardAt = now()
+      voice.heard = text
+    })
     if (!started) {
       ptt = null
       voice.local = null
@@ -1203,7 +1232,8 @@ function bindControls() {
   })
   input.addEventListener('focus', () => cmd.classList.add('is-focus'))
   input.addEventListener('blur', () => cmd.classList.remove('is-focus'))
-  // Orb: podržať = hovoriť, pustiť = odoslať. Krátky klik prepne na nahrávanie do ďalšieho kliku.
+  // Orb: podržať = hovoriť, pustiť = odoslať. Krátky klik počúva, kým používateľ nedohovorí
+  // (tapWatch), ďalší klik odošle hneď.
   ui.el.orb.addEventListener('pointerdown', (e) => {
     e.preventDefault()
     if (scene) return startScene(START_AT)
@@ -1213,7 +1243,7 @@ function bindControls() {
   })
   ui.el.orb.addEventListener('pointerup', () => {
     if (!ptt || ptt.source !== 'orb' || ptt.toggle) return
-    if (now() - ptt.since < PTT_TAP_S) ptt.toggle = true
+    if (now() - ptt.since < PTT_TAP_S) tapWatch(ptt)
     else pttStop()
   })
   ui.el.orb.addEventListener('click', (e) => e.preventDefault())

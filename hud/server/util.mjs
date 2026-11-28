@@ -1,6 +1,7 @@
 /**
  * Spoločné pomocné funkcie servera. Bez závislostí.
  */
+import './exit-guard.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, rename, writeFile } from 'node:fs/promises'
@@ -160,7 +161,10 @@ const winQuote = (arg) => (/[\s"&|<>^()]/.test(String(arg)) ? `"${String(arg).re
  * Real executables (.exe, macOS and Linux binaries) are started directly.
  */
 export function spawnBin(bin, args = [], opts = {}) {
-  if (isShim(bin)) return spawn(winQuote(bin), args.map(winQuote), { windowsHide: true, ...opts, shell: true })
+  // One line for the shell, which is what Node builds from a command and its arguments anyway. Given as
+  // a line, newer versions of Node do not print their warning about arguments and a shell (DEP0190) into
+  // the output of every script that starts npm or another .cmd program.
+  if (isShim(bin)) return spawn([winQuote(bin), ...args.map(winQuote)].join(' '), { windowsHide: true, ...opts, shell: true })
   return spawn(bin, args, { windowsHide: true, ...opts })
 }
 
@@ -227,6 +231,25 @@ export function workerEnv(extra = {}) {
   const env = {}
   for (const [key, value] of Object.entries(process.env)) if (!SECRET_ENV.test(key)) env[key] = value
   return { ...env, ...extra }
+}
+
+/**
+ * Environment for the CLI of an AI (Claude Code, Codex): the parent's, minus what would switch it
+ * from the user's subscription to an API key, and minus the marks of another Claude session.
+ * Jarvis is usually started from inside the Claude app, whose own session variables (CLAUDECODE,
+ * CLAUDE_CODE_*, the SDK's and the host's own) would otherwise travel into Jarvis's brain, his
+ * background jobs and the login window, and make the CLI behave as a part of that other session.
+ * CLAUDE_CONFIG_DIR stays: it says where the user keeps the login.
+ */
+export function agentEnv(source = process.env) {
+  const env = { ...source }
+  for (const key of Object.keys(env)) {
+    const k = key.toUpperCase()
+    if (k === 'CLAUDE_CONFIG_DIR') continue
+    if (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN' || k === 'ANTHROPIC_BASE_URL' || k === 'OPENAI_API_KEY' || k === 'OPENAI_BASE_URL' || k === 'CODEX_API_KEY') delete env[key]
+    else if (k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CLAUDE_CODE_') || k.startsWith('CLAUDE_AGENT_SDK_') || k.startsWith('CLAUDE_PREVIEW_')) delete env[key]
+  }
+  return env
 }
 
 /** A tool of Windows itself by its full path: `winSys('taskkill.exe')`. Bare names are looked up in the working folder first. */

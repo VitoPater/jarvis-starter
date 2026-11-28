@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path'
 import { antigravityInstall } from './antigravity.mjs'
 import { getConfig } from './config.mjs'
 import { MEMORY_DIR } from './memory/index.mjs'
-import { DATA_DIR, HOME, REPO, ROOT, findBin, withPath } from './util.mjs'
+import { DATA_DIR, HOME, REPO, ROOT, agentEnv, findBin, withPath } from './util.mjs'
 import { sep } from 'node:path'
 
 const MEMORY_EXTERNAL = !(MEMORY_DIR + sep).startsWith(REPO + sep)
@@ -34,10 +34,7 @@ const bin = (name, override) => {
 
 /** Environment for agent child processes: the parent's, minus anything that would switch the CLI from the subscription to an API key. */
 export function cleanEnv() {
-  const env = withPath(process.env, [dirname(process.execPath), join(HOME, '.local', 'bin')])
-  for (const key of Object.keys(env)) {
-    if (key === 'ANTHROPIC_API_KEY' || key === 'ANTHROPIC_AUTH_TOKEN' || key === 'ANTHROPIC_BASE_URL' || key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key === 'OPENAI_API_KEY' || key === 'OPENAI_BASE_URL' || key === 'CODEX_API_KEY') delete env[key]
-  }
+  const env = agentEnv(withPath(process.env, [dirname(process.execPath), join(HOME, '.local', 'bin')]))
   env.DISABLE_AUTOUPDATER = '1'
   return env
 }
@@ -216,6 +213,14 @@ export function aiProvider() {
   if (PROVIDERS.codex.bin()) return PROVIDERS.codex
   if (PROVIDERS.antigravity.bin()) return PROVIDERS.antigravity
   return PROVIDERS.claude
+}
+
+/** JARVIS_AI in .env (or the shell) decides before the settings do: then the choice cannot be changed from the screen. */
+export const aiLocked = () => Boolean(PROVIDERS[String(process.env.JARVIS_AI ?? '').toLowerCase().trim()])
+
+/** Every AI Jarvis can run on, with whether its program is on this computer: the choice in Settings, section Mozog. */
+export function aiOptions() {
+  return Object.values(PROVIDERS).map((p) => ({ id: p.id, name: p.name, product: p.product, plan: p.plan, installed: Boolean(p.bin()) }))
 }
 
 /** Optional model override for agent runs. Without it the CLI uses the user's own default. */

@@ -81,7 +81,9 @@ let cache = { mtime: -1, value: null }
 
 function read(file) {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'))
+    // Notepad and PowerShell on Windows put a byte order mark in front of UTF-8: JSON.parse refuses it,
+    // and the whole config would silently count as missing (Slovak instead of the Czech somebody set by hand).
+    return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
   } catch {
     return null
   }

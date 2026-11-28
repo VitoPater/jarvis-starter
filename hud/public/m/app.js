@@ -4,6 +4,7 @@
 // While this page is in front, the phone owns Jarvis's voice: answers are spoken here and the
 // computer stays quiet (server/sse.mjs, role `phone`). Hidden or locked, it gives the voice back.
 
+import { dressUtterance } from '/js/browser-voice.js'
 import { openEvents } from '/js/events.js'
 import { NODE_ICON, icon, toolIcon } from '/js/icons.js'
 
@@ -387,8 +388,7 @@ function pump() {
   playing = clip
   paintState()
   if (clip.speak && !clip.url) {
-    const u = new SpeechSynthesisUtterance(clip.text)
-    u.lang = status?.lang ?? 'sk-SK'
+    const u = dressUtterance(new SpeechSynthesisUtterance(clip.text), window.speechSynthesis, status?.lang ?? 'sk-SK', status?.voiceGender ?? 'male')
     u.onend = finished
     u.onerror = finished
     return window.speechSynthesis?.speak(u) ?? finished()

@@ -24,7 +24,7 @@ import { STT_ENGINE, reloadStt, restartStt, sttActive } from './stt.mjs'
 import { edgeAvailable, speakable, synthesize, ttsInfo, warmCommonPhrases } from './tts.mjs'
 import { DATA_DIR, REPO, clean, errMsg, log, writeFileAtomic } from './util.mjs'
 import { defaultVoiceId, isPitch, isRate, resolveVoice, voiceById, voiceList } from './voices.mjs'
-import { aiProvider } from './provider.mjs'
+import { PROVIDERS, aiLocked, aiOptions, aiProvider } from './provider.mjs'
 import { MODES, routingInfo } from './routing.mjs'
 import { normalizeSurface, resolveSurface, startMove, surfacesFor } from './surface.mjs'
 
@@ -34,7 +34,9 @@ const GENDERS = ['male', 'female']
 /** Names, forms of address and cities: letters, digits, spaces and a few signs on one line. */
 const NAME_RE = /^[\p{L}\p{N} .,'’-]*$/u
 
-let hooks = { statusChanged: () => {}, primary: false }
+let hooks = { statusChanged: () => {}, primary: false, personaChanged: () => {}, brainChanged: () => {} }
+/** The AI this server started with: a brain is built once, at the start, so another choice needs a restart. */
+let bootAi = null
 let summaryCache = null
 let prepareChild = null
 let pushTimer = null
@@ -102,7 +104,9 @@ export async function testCall() {
   if (problems.length) throw bad(problems[0], 409)
   const cfg = getConfig()
   try {
-    const r = await placeCall({ text: `Dobrý deň${cfg.address ? `, ${cfg.address}` : ''}. Tu ${cfg.assistant?.name || 'Jarvis'}. Toto je skúška, hovory fungujú.`, reply: false, source: 'skúška z nastavení' })
+    const who = cfg.assistant?.name || 'Jarvis'
+    const text = effectiveLang(cfg) === 'cs' ? `Dobrý den${cfg.address ? `, ${cfg.address}` : ''}. Tady ${who}. Tohle je zkouška, hovory fungují.` : `Dobrý deň${cfg.address ? `, ${cfg.address}` : ''}. Tu ${who}. Toto je skúška, hovory fungujú.`
+    const r = await placeCall({ text, reply: false, source: 'skúška z nastavení' })
     return { ok: true, call: callSummary(), to: r.to }
   } catch (err) {
     throw bad(clean(errMsg(err), 240), 502)
@@ -145,8 +149,10 @@ export function settingsBody() {
       prepare: prepareProgress(),
     },
     wake: { available: wakeAvailable(), on: state.wake && wakeAvailable() },
-    // What Jarvis runs on and how he picks the model for background jobs (routing.mjs).
-    brain: { id: ai.id, name: ai.name, product: ai.product, plan: ai.plan, routing: routingInfo() },
+    // What Jarvis runs on and how he picks the model for background jobs (routing.mjs). `options` are
+    // the AIs he can run on with whether each is installed here; `locked` when JARVIS_AI in .env decides;
+    // `restarting` while the chosen one differs from the one this server started with.
+    brain: { id: ai.id, name: ai.name, product: ai.product, plan: ai.plan, routing: routingInfo(), options: aiOptions(), locked: aiLocked(), restarting: Boolean(bootAi) && bootAi !== ai.id },
     surface: surfaceOf(cfg),
     surfaces: surfacesFor(),
     platform: process.platform,
@@ -195,7 +201,7 @@ const inRange = (value, unit, min, max) => {
  */
 export function validateSettings(body, voices) {
   if (!isObj(body)) throw bad('telo musí byť JSON objekt')
-  onlyKeys(body, ['assistant', 'voice', 'user', 'quiet', 'stt', 'wake', 'language', 'routing', 'surface', 'telemetry'], 'Nastavenia')
+  onlyKeys(body, ['assistant', 'voice', 'user', 'quiet', 'stt', 'wake', 'language', 'routing', 'surface', 'telemetry', 'brain'], 'Nastavenia')
   const patch = {}
 
   if (body.assistant !== undefined) {
@@ -266,6 +272,14 @@ export function validateSettings(body, voices) {
     if (!MODES.includes(body.routing)) throw bad('routing: auto, heavy alebo light')
     patch.routing = body.routing
   }
+  if (body.brain !== undefined) {
+    // Which AI Jarvis thinks with. Only one whose program is on this computer: a choice that cannot start would leave him mute.
+    const p = Object.hasOwn(PROVIDERS, String(body.brain)) ? PROVIDERS[body.brain] : null
+    if (!p) throw bad(`brain: ${Object.keys(PROVIDERS).join(', ')}`)
+    if (aiLocked()) throw bad('Mozog drží súbor .env (JARVIS_AI). Zmeňte ho tam, alebo ten riadok zmažte.', 409)
+    if (!p.bin()) throw bad(`${p.product} v tomto počítači nie je nainštalovaný. Najprv ho nainštalujte a prihláste sa (${p.plan}).`, 409)
+    patch.brain = p.id
+  }
   if (body.telemetry !== undefined) {
     if (typeof body.telemetry !== 'boolean') throw bad('telemetry: true alebo false')
     patch.telemetry = body.telemetry
@@ -302,7 +316,7 @@ function readRawConfig() {
     }
   }
   try {
-    const parsed = JSON.parse(raw)
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
     if (isObj(parsed)) return parsed
   } catch {
     // falls through to the error below
@@ -363,6 +377,7 @@ function mergeInto(raw, patch, cfg) {
   if ('stt' in patch) raw.stt = patch.stt
   if ('language' in patch) raw.language = patch.language
   if ('routing' in patch) raw.routing = patch.routing
+  if ('brain' in patch) raw.ai = patch.brain
   if ('surface' in patch) raw.surface = patch.surface
   if ('telemetry' in patch) {
     if (patch.telemetry) delete raw.telemetry
@@ -405,7 +420,16 @@ export function applySettings(body, source = 'hud') {
     // Live: the next sentence already uses the new voice, speech recognition follows the new choice.
     const now = getConfig()
     if (resolveVoice(now).id !== voiceBefore) warmCommonPhrases().catch(() => {})
-    if ('language' in patch) restartStt()
+    if ('language' in patch) {
+      restartStt()
+      // The persona names the language: the brain starts again with the new one as soon as it is idle.
+      hooks.personaChanged()
+    }
+    // Another AI: the brain is built when the server starts, so the server starts again (after jobs that still run).
+    if ('brain' in patch && bootAi && aiProvider().id !== bootAi) {
+      log('settings', `mozog: ${bootAi} → ${aiProvider().id}, reštartujem sa`)
+      hooks.brainChanged()
+    }
     if ('stt' in patch) refreshStt()
     // Another place for Jarvis: he moves now, not at the next start. The new place opens, the old one closes.
     if ('surface' in patch && surfaceOf(now) !== surfaceBefore && startMove()) log('settings', `sťahujem sa: ${surfaceBefore} → ${surfaceOf(now)}`)
@@ -506,8 +530,9 @@ function planChanged() {
  * Called once by the server. `primary` is false for a second instance (tests, screenshots): it
  * follows a plan somebody else prepares, but never starts a download itself.
  */
-export function initSettings({ statusChanged, primary }) {
-  hooks = { statusChanged, primary: primary === true }
+export function initSettings({ statusChanged, primary, personaChanged = () => {}, brainChanged = () => {}, ai = null }) {
+  hooks = { statusChanged, primary: primary === true, personaChanged, brainChanged }
+  bootAi = ai
   // The plan is written by `voice.mjs prepare`, whoever started it (this server, scripts/hud.mjs, the user).
   watchFile(PLAN_FILE, { interval: 3000 }, planChanged)
   watchFile(PROGRESS_FILE, { interval: 1000 }, pushSettings)

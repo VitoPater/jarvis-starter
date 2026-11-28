@@ -10,12 +10,16 @@ Jarvis nemá vlastný model. Riadi programovacieho agenta, ktorého už máš, c
 
 Vyberá sa to samo: podľa toho, v čom si napísal `štart` (`node scripts/setup.mjs --ai claude`, `--ai codex` alebo
 `--ai antigravity`). Keď nie je nič nastavené, Jarvis skúsi Claude, potom Codex a potom Antigravity.
-Zmeniť sa to dá kedykoľvek:
+Zmeniť sa to dá kedykoľvek, najjednoduchšie priamo v Jarvisovi: **Nastavenia** (ikona posuvníkov hore), časť **Mozog**,
+riadok **Bežím na**. Kliknúť sa dá na každú AI, ktorej program je v počítači nainštalovaný; Jarvis sa po prepnutí
+na chvíľu reštartuje a rozhovor mu ostane. Ručne to isté:
 
 ```
-JARVIS_AI=codex        v súbore .env, alebo "ai": "codex" v config/jarvis.json (rovnako claude alebo antigravity)
+"ai": "codex" v config/jarvis.json (rovnako claude alebo antigravity), alebo JARVIS_AI=codex v súbore .env
 node scripts/hud.mjs --restart
 ```
+
+Čo stojí v `.env`, má prednosť pred nastaveniami: výber na obrazovke je vtedy zamknutý.
 
 Ďalšie voľby v `.env`: `JARVIS_MODEL` (model hlasového mozgu na Claude: `sonnet`, `opus`, `haiku`), `JARVIS_JOB_MODEL`
 (model pre rutiny a úlohy na pozadí), `JARVIS_CODEX_MODEL` a `JARVIS_CODEX_EFFORT` (to isté pre Codex).

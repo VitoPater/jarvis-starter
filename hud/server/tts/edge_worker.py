@@ -27,6 +27,7 @@ import json
 import os
 import ssl
 import sys
+import threading
 import time
 from xml.sax.saxutils import escape
 
@@ -191,8 +192,23 @@ class Conn:
 
 async def main() -> None:
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=1 << 20)
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    # Requests are read on a thread of their own. asyncio cannot attach the pipe Node gives a child
+    # on Windows (OSError: [WinError 6] The handle is invalid), and a blocking read on a thread
+    # works the same on every system.
+    lines: asyncio.Queue[bytes] = asyncio.Queue()
+
+    def read_stdin() -> None:
+        try:
+            for line in iter(sys.stdin.buffer.readline, b""):
+                loop.call_soon_threadsafe(lines.put_nowait, line)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        try:
+            loop.call_soon_threadsafe(lines.put_nowait, b"")
+        except RuntimeError:
+            pass  # the loop is already closed
+
+    threading.Thread(target=read_stdin, name="stdin", daemon=True).start()
     session = aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=None, connect=8, sock_connect=8))
     pool = [Conn(session) for _ in range(POOL_SIZE)]
     pending: set[asyncio.Task] = set()
@@ -239,7 +255,7 @@ async def main() -> None:
 
     reap = asyncio.create_task(reaper())
     while True:
-        line = await reader.readline()
+        line = await lines.get()
         if not line:
             break
         task = asyncio.create_task(handle(line))

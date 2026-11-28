@@ -18,8 +18,8 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { REPO } from './util.mjs'
+import { posix } from 'node:path'
+import { REPO, agentEnv, findBin } from './util.mjs'
 
 /**
  * The known actions: what runs (per platform), what the window is for and the one sentence Jarvis
@@ -28,26 +28,31 @@ import { REPO } from './util.mjs'
 export const TERMINAL_ACTIONS = {
   claude_login: {
     title: 'Prihlásenie do Claude',
+    bin: 'claude',
     run: { posix: 'claude auth login', win: 'claude auth login' },
     say: 'Otvoril som okno s prihlásením do Claude. Otvorí sa aj prehliadač, tam kliknite Povoliť, a potom okno pokojne zavrite.',
   },
   codex_login: {
     title: 'Prihlásenie do ChatGPT',
+    bin: 'codex',
     run: { posix: 'codex login', win: 'codex login' },
     say: 'Otvoril som okno s prihlásením do ChatGPT. V prehliadači sa prihláste účtom s predplatným a potom okno zavrite.',
   },
   antigravity_login: {
     title: 'Prihlásenie do Antigravity',
+    bin: 'node',
     run: { posix: 'node scripts/antigravity.mjs login', win: 'node scripts/antigravity.mjs login' },
     say: 'Otvoril som okno s prihlásením do Antigravity. V prehliadači sa prihláste účtom Google a potom okno zavrite.',
   },
   garmin_login: {
     title: 'Prihlásenie do Garminu v termináli',
+    bin: 'node',
     run: { posix: 'node scripts/garmin.mjs login', win: 'node scripts/garmin.mjs login' },
     say: 'Otvoril som okno s prihlásením do Garminu. Napíšte tam e-mail, heslo a stlačte Enter, heslo sa pri písaní nezobrazuje.',
   },
   doctor: {
     title: 'Kontrola počítača',
+    bin: 'node',
     run: { posix: 'node scripts/doctor.mjs', win: 'node scripts/doctor.mjs' },
     say: 'Otvoril som okno s kontrolou počítača. Nič tam písať netreba, len si prečítajte, čo svieti.',
   },
@@ -62,13 +67,36 @@ export const TERMINAL_ACTIONS = {
 /** A folder for a POSIX shell: single quotes, a quote inside becomes '\''. */
 export const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
+/**
+ * The programs of the fixed actions by their full path. A new terminal window does not always know
+ * where they are: on Windows it inherits the PATH Jarvis was started with, which often does not
+ * have the folder Claude or Codex was installed into a moment ago, and the window then only says
+ * that `claude` is not recognised. Jarvis starts the very program he runs himself.
+ */
+export function programPath(name, env = process.env) {
+  if (name === 'node') return process.execPath
+  if (name === 'claude') return findBin('claude', { override: env.JARVIS_CLAUDE_BIN })
+  if (name === 'codex') return findBin('codex', { override: env.JARVIS_CODEX_BIN })
+  return null
+}
+
+/** The line that runs in the window: the action's own, with its program replaced by the full path when `find` knows it. */
+function commandLine(a, platform, find) {
+  const line = platform === 'win32' ? a.run.win : a.run.posix
+  const full = a.bin && find && line.startsWith(`${a.bin} `) ? find(a.bin) : null
+  if (!full) return line
+  const rest = line.slice(a.bin.length)
+  // PowerShell: the call operator with the path in single quotes (a quote inside is doubled).
+  return platform === 'win32' ? `& '${String(full).replace(/'/g, "''")}'${rest}` : `${shQuote(full)}${rest}`
+}
+
 /** PowerShell's -EncodedCommand: the script as UTF-16LE in base64. */
 export const psEncode = (script) => Buffer.from(String(script), 'utf16le').toString('base64')
 
 const LINUX_TERMINALS = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm']
 
 function findLinuxTerminal(exists) {
-  for (const name of LINUX_TERMINALS) for (const dir of ['/usr/bin', '/usr/local/bin', '/bin']) if (exists(join(dir, name))) return join(dir, name)
+  for (const name of LINUX_TERMINALS) for (const dir of ['/usr/bin', '/usr/local/bin', '/bin']) if (exists(posix.join(dir, name))) return posix.join(dir, name)
   return null
 }
 
@@ -76,19 +104,19 @@ function findLinuxTerminal(exists) {
  * How to open the window, without opening it: { ok, bin, args, options, action } or { ok: false, error }.
  * Pure apart from looking for a Linux terminal, so tests can check every platform.
  */
-export function terminalLaunch(action, { platform = process.platform, repo = REPO, env = process.env, exists = existsSync } = {}) {
+export function terminalLaunch(action, { platform = process.platform, repo = REPO, env = process.env, exists = existsSync, find = null, childEnv = null } = {}) {
   const a = Object.hasOwn(TERMINAL_ACTIONS, String(action)) ? TERMINAL_ACTIONS[action] : null
   if (!a) return { ok: false, error: `neznáma akcia ${JSON.stringify(action)}, povolené: ${Object.keys(TERMINAL_ACTIONS).join(', ')}` }
   if (a.platforms && !a.platforms.includes(platform)) return { ok: false, error: `${a.title} na tomto systéme netreba` }
   const title = a.title
   if (platform === 'darwin') {
-    const line = `cd ${shQuote(repo)} && clear && ${a.run.posix}`
+    const line = `cd ${shQuote(repo)} && clear && ${commandLine(a, platform, find)}`
     const script = ['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run']
     return { ok: true, action, title, bin: '/usr/bin/osascript', args: [...script.flatMap((l) => ['-e', l]), '--', line], options: { stdio: 'ignore' } }
   }
   if (platform === 'win32') {
     const sys32 = `${env.SystemRoot || 'C:\\Windows'}\\System32`
-    const ps = `$Host.UI.RawUI.WindowTitle = '${title.replace(/'/g, "''")}'; ${a.run.win}`
+    const ps = `$Host.UI.RawUI.WindowTitle = '${title.replace(/'/g, "''")}'; ${commandLine(a, platform, find)}`
     return {
       ok: true,
       action,
@@ -96,19 +124,20 @@ export function terminalLaunch(action, { platform = process.platform, repo = REP
       bin: `${sys32}\\WindowsPowerShell\\v1.0\\powershell.exe`,
       args: ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', psEncode(ps)],
       // detached: a console program gets its own new console window; windowsHide false so it shows.
-      options: { cwd: repo, detached: true, stdio: 'ignore', windowsHide: false },
+      // The window inherits the environment it is given: without the marks of the Claude session Jarvis was started from.
+      options: { cwd: repo, detached: true, stdio: 'ignore', windowsHide: false, ...(childEnv ? { env: childEnv } : {}) },
     }
   }
   const term = findLinuxTerminal(exists)
   if (!term) return { ok: false, error: 'v tomto počítači som nenašiel program terminálu' }
-  const shLine = `${a.run.posix}; exec "\${SHELL:-sh}"`
+  const shLine = `${commandLine(a, platform, find)}; exec "\${SHELL:-sh}"`
   const args = /gnome-terminal$/.test(term) ? ['--', 'sh', '-c', shLine] : ['-e', 'sh', '-c', shLine]
-  return { ok: true, action, title, bin: term, args, options: { cwd: repo, detached: true, stdio: 'ignore' } }
+  return { ok: true, action, title, bin: term, args, options: { cwd: repo, detached: true, stdio: 'ignore', ...(childEnv ? { env: childEnv } : {}) } }
 }
 
 /** Opens the window. Resolves { ok, say } or { ok: false, error }. */
 export function openTerminal(action, opts = {}) {
-  const plan = terminalLaunch(action, opts)
+  const plan = terminalLaunch(action, { find: (name) => programPath(name), childEnv: agentEnv(), ...opts })
   if (!plan.ok) return Promise.resolve(plan)
   return new Promise((resolve) => {
     let child

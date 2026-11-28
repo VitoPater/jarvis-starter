@@ -50,10 +50,25 @@ function systemTar() {
   return findBin('tar')
 }
 
-/** Unpacks a .tar.gz without its top folder. System tar first, the built-in unpacker as the fallback. */
+/**
+ * Unpacks a .tar.gz without its top folder. System tar first, the built-in unpacker as the fallback.
+ * On Windows the other way round: the tar that ships with Windows writes file names in the old code
+ * page of the system, so a name with a letter outside ASCII came out garbled, the signed list of
+ * files no longer matched and the whole update was refused. The built-in unpacker reads names as
+ * UTF-8 on every system.
+ */
 export async function unpack(file, dest) {
   rmDir(dest)
   mkdirSync(dest, { recursive: true })
+  if (IS_WIN && process.env.JARVIS_UPDATE_TAR !== '1') {
+    try {
+      if (extractTarGz(file, dest) > 0) return 'node'
+    } catch {
+      // a damaged archive or a full disk: the system tar gets its try below
+    }
+    rmDir(dest)
+    mkdirSync(dest, { recursive: true })
+  }
   const tar = systemTar()
   if (tar) {
     // Relative names keep drive letters out of the arguments.

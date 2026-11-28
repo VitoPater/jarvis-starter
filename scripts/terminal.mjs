@@ -10,7 +10,7 @@
  *
  * Only actions from the fixed list in hud/server/terminal.mjs can run, never a command from outside.
  */
-import { TERMINAL_ACTIONS, openTerminal, terminalLaunch } from '../hud/server/terminal.mjs'
+import { TERMINAL_ACTIONS, openTerminal, programPath, terminalLaunch } from '../hud/server/terminal.mjs'
 
 const argv = process.argv.slice(2)
 const action = argv.find((a) => !a.startsWith('--'))
@@ -22,7 +22,7 @@ if (!action) {
   process.exit(0)
 }
 if (argv.includes('--dry-run')) {
-  const plan = terminalLaunch(action)
+  const plan = terminalLaunch(action, { find: (name) => programPath(name) })
   console.log(JSON.stringify(plan, null, 2))
   process.exit(plan.ok ? 0 : 1)
 }

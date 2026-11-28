@@ -6,9 +6,11 @@
 //   browser the browser's own speech recognition (Chrome, Edge), nothing to install
 // When the server has no voice engine, sentences marked `speak` are read by speechSynthesis.
 
+import { dressUtterance } from './browser-voice.js'
 import { clamp } from './format.js'
 import { MIC_RATE, acquireNativeMic, nativeMicAvailable, wavBlob } from './native-mic.js'
 import { micAudio } from './mic-pick.js'
+import { createHearing } from './speech-end.js'
 
 const now = () => performance.now() / 1000
 const GAP = 0.06 // pauza medzi vetami, klipy už majú vlastné ticho na okrajoch
@@ -16,6 +18,7 @@ const SKIP_AFTER = 3 // s: keď chýba klip v poradí a ďalšie sú pripravené
 
 export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } = {}) {
   let lang = 'sk-SK'
+  let gender = 'male'
   let ctx = null
   let out = null
   let analyser = null
@@ -177,10 +180,8 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
       expected = null
       clips.clear()
     }
-    const u = new SpeechSynthesisUtterance(msg.text)
-    u.lang = lang
-    const voices = synth.getVoices().filter((v) => v.lang?.toLowerCase().startsWith(lang.slice(0, 2)))
-    if (voices.length) u.voice = voices.find((v) => /natural|neural|online/i.test(v.name)) ?? voices[0]
+    // The language and the man or woman chosen in the settings (browser-voice.js).
+    const u = dressUtterance(new SpeechSynthesisUtterance(msg.text), synth, lang, gender)
     u.rate = 1.05
     const seq = Number(msg.seq) || 0
     synthCount++
@@ -317,6 +318,7 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
             rec.chunks.push(pcm)
             rec.peak = Math.max(rec.peak, rms)
             rec.measured = true
+            hearFeed(rms)
           } else {
             m.ring.push(pcm)
             if (m.ring.length > PRE_ROLL) m.ring.shift()
@@ -376,6 +378,11 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
   const SILENCE_RMS = 0.006 // ≈ -44 dBFS, tichá miestnosť je pod tým, reč vysoko nad tým
   let rec = null // {recorder, chunks, startedAt, type}
 
+  // The end of a sentence, for tap to talk: the loudness of the running recording (speech-end.js).
+  const hearing = createHearing()
+  const hearReset = () => hearing.reset(now())
+  const hearFeed = (rms) => hearing.feed(rms, now())
+
   /** Začne nahrávať. Vráti false, keď mikrofón nie je (povolenie, žiadne zariadenie). */
   async function recStart() {
     if (rec) return true
@@ -385,6 +392,7 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
       micKeep()
       // What was heard just before the key went down belongs to the sentence.
       rec = { native: true, chunks: m.ring.splice(0), startedAt: now(), peak: 0, measured: false }
+      hearReset()
       return true
     }
     if (!m || typeof MediaRecorder === 'undefined') return false
@@ -397,6 +405,7 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
     })
     recorder.start(120)
     rec = { recorder, chunks, startedAt: now(), type: recorder.mimeType || type || 'audio/webm', peak: 0, measured: false, timer: 0 }
+    hearReset()
     // Najvyššia hlasitosť počas nahrávky: ticho (náhodné stlačenie) sa neposiela, Whisper by si vymyslel vetu.
     const r = rec
     r.timer = setInterval(() => {
@@ -405,8 +414,10 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
       m.analyser.getFloatTimeDomainData(m.buf)
       let sum = 0
       for (let i = 0; i < m.buf.length; i++) sum += m.buf[i] * m.buf[i]
-      r.peak = Math.max(r.peak, Math.sqrt(sum / m.buf.length))
+      const rms = Math.sqrt(sum / m.buf.length)
+      r.peak = Math.max(r.peak, rms)
       r.measured = true
+      hearFeed(rms)
     }, 50)
     return true
   }
@@ -558,6 +569,20 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
     canRecognise: Boolean(Recognition),
     setLang(next) {
       if (typeof next === 'string' && /^[a-z]{2}-[A-Z]{2}$/.test(next)) lang = next
+    },
+    /** Whether Jarvis is a man or a woman: the browser's own voice follows it (browser-voice.js). */
+    setGender(next) {
+      if (next === 'male' || next === 'female') gender = next
+    },
+    /**
+     * What the running recording has heard so far: { measured, spoke, quietS, calmS }. `spoke` once
+     * speech stood out of the room for a moment, `quietS` seconds since it was last loud, `calmS`
+     * seconds since anything clearly audible. `measured` is false while the loudness cannot be read
+     * (the audio of the page is not running yet).
+     */
+    heard() {
+      if (!rec) return { measured: false, spoke: false, quietS: 0, calmS: 0 }
+      return { measured: rec.measured === true, ...hearing.state(now()) }
     },
     get recording() {
       return Boolean(rec) || Boolean(recog)

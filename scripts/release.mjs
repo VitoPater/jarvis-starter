@@ -63,7 +63,13 @@ function signAndWrite(text) {
 }
 
 async function manifestFor(version) {
-  const files = hashFiles(REPO, await shippedFiles(REPO))
+  const shipped = await shippedFiles(REPO)
+  // Installations up to 1.11.2 unpack a new version on Windows with the system tar, which garbles any
+  // letter outside ASCII in a file name: the signed list then does not match and the update is
+  // refused. One such name locks every older Windows installation out of the release.
+  const odd = shipped.filter((rel) => /[^\x20-\x7e]/.test(rel))
+  if (odd.length) fail(`File names must be plain ASCII (older Windows installations cannot unpack anything else): ${odd.join(', ')}`)
+  const files = hashFiles(REPO, shipped)
   return { name: readJson(abs('package.json'))?.name ?? 'jarvis-starter', version, released: new Date().toISOString(), files }
 }
 

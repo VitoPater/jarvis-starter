@@ -33,7 +33,7 @@ const IDS = new Set(STEPS.map((s) => s.id))
 
 function read() {
   try {
-    const raw = JSON.parse(readFileSync(SETUP_FILE, 'utf8'))
+    const raw = JSON.parse(readFileSync(SETUP_FILE, 'utf8').replace(/^\uFEFF/, ''))
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   } catch {
     return {}

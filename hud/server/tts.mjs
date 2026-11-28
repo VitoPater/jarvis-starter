@@ -17,14 +17,15 @@ import { createHash } from 'node:crypto'
 import { access, mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { getConfig } from './config.mjs'
+import { effectiveLang, getConfig } from './config.mjs'
 import { errMsg, findBin, IS_MAC, log, ROOT, spawnBin, TTS_DIR, workerEnv } from './util.mjs'
 import { resolveVoice } from './voices.mjs'
 
 const UV = findBin('uv', { override: process.env.UV_BIN })
 /** The Edge voice of this moment: { id, rate, pitch } from the config, .env or the default. */
 const edgeVoice = () => resolveVoice(getConfig())
-const SAY_VOICE = process.env.JARVIS_SAY_VOICE || 'Laura'
+/** The Mac's own voice, the offline fallback: Laura speaks Slovak, Zuzana Czech. Read for every sentence, the language can change. */
+const sayVoice = () => process.env.JARVIS_SAY_VOICE || (effectiveLang() === 'cs' ? 'Zuzana' : 'Laura')
 const WANT = (process.env.JARVIS_TTS || 'edge').toLowerCase()
 const CACHE_MAX_FILES = 1500
 
@@ -32,16 +33,23 @@ const CACHE_MAX_FILES = 1500
 
 const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many)
 
+/** Words the voice says instead of abbreviations, in the language Jarvis speaks. */
+const SPOKEN = {
+  sk: { hour: ['hodina', 'hodiny', 'hodín'], minute: ['minúta', 'minúty', 'minút'], link: 'odkaz', abbr: [[/\bnapr\./g, 'napríklad'], [/\batď\./g, 'a tak ďalej'], [/\btzn\./g, 'to znamená']] },
+  cs: { hour: ['hodina', 'hodiny', 'hodin'], minute: ['minuta', 'minuty', 'minut'], link: 'odkaz', abbr: [[/\bnapř\./g, 'například'], [/\batd\./g, 'a tak dále'], [/\btzn\./g, 'to znamená'], [/\btj\./g, 'to je']] },
+}
+
 /**
  * Text odpovede → text na vyslovenie. Markdown, emoji a URL by Edge čítal doslova
- * („hviezdička hviezdička"), skratky jednotiek po slovensky so správnym tvarom.
+ * („hviezdička hviezdička"), skratky jednotiek v jazyku, ktorým Jarvis hovorí, so správnym tvarom.
  */
-export function speakable(text) {
-  return text
+export function speakable(text, lang = effectiveLang()) {
+  const w = SPOKEN[lang === 'cs' ? 'cs' : 'sk']
+  let out = text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\[([^\]]+)\]\((?:https?:)?[^)]+\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, 'odkaz')
+    .replace(/https?:\/\/\S+/g, w.link)
     .replace(/(\*\*|__|\*|_)(?=\S)([^*_]+?)\1/g, '$2')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
@@ -51,19 +59,20 @@ export function speakable(text) {
     .replace(/\s*\|\s*/g, ', ')
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
     .replace(/\s+[–—]\s+/g, ', ')
-    .replace(/\b(\d+)\s*h\b/g, (_, n) => `${n} ${plural(Number(n), 'hodina', 'hodiny', 'hodín')}`)
-    .replace(/\b(\d+)\s*min\b\.?/g, (_, n) => `${n} ${plural(Number(n), 'minúta', 'minúty', 'minút')}`)
-    .replace(/\bnapr\./g, 'napríklad')
-    .replace(/\batď\./g, 'a tak ďalej')
-    .replace(/\btzn\./g, 'to znamená')
-    // Whatever markup is left (an unclosed **, a stray #, ~~, a backtick) would be read out as "hviezdička".
-    .replace(/[*~#`]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, ' ')
-    .replace(/\s+([,.!?])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/\b(\d+)\s*h\b/g, (_, n) => `${n} ${plural(Number(n), ...w.hour)}`)
+    .replace(/\b(\d+)\s*min\b\.?/g, (_, n) => `${n} ${plural(Number(n), ...w.minute)}`)
+  for (const [re, word] of w.abbr) out = out.replace(re, word)
+  return (
+    out
+      // Whatever markup is left (an unclosed **, a stray #, ~~, a backtick) would be read out as "hviezdička".
+      .replace(/[*~#`]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, ' ')
+      .replace(/\s+([,.!?])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
 }
 
-const ABBREV = new Set(['napr', 'tzn', 'atď', 'resp', 'cca', 'č', 'str', 'sv', 'p', 'prof', 'doc', 'ing', 'mgr', 'bc', 'tj', 'príp', 'odd', 'ul', 'tr', 'vs', 'min'])
+const ABBREV = new Set(['napr', 'např', 'tzn', 'atď', 'atd', 'resp', 'cca', 'č', 'str', 'sv', 'p', 'prof', 'doc', 'ing', 'mgr', 'bc', 'tj', 'príp', 'příp', 'odd', 'ul', 'tr', 'vs', 'min'])
 
 /**
  * Seká streamovaný text na vety pre TTS. Prvá veta ide von hneď, aby prvý zvuk
@@ -202,7 +211,7 @@ class EdgeWorker {
       const proc = spawnBin(UV, ['run', '--quiet', join(ROOT, 'server/tts/edge_worker.py')], {
         cwd: ROOT,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: workerEnv({ PYTHONUNBUFFERED: '1' }),
+        env: workerEnv({ PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' }),
       })
       this.proc = proc
       // The very first start downloads Python packages, later starts take about a second.
@@ -292,7 +301,7 @@ async function synthEleven(text, out) {
     body: JSON.stringify({
       text,
       model_id: cfg.model,
-      language_code: process.env.JARVIS_LANG || 'sk',
+      language_code: effectiveLang(),
       voice_settings: { stability: 0.55, similarity_boost: 0.8, style: 0.1, use_speaker_boost: true, speed: 1.1 },
     }),
     signal: AbortSignal.timeout(15_000),
@@ -309,7 +318,7 @@ function synthSay(text, out) {
   const t0 = Date.now()
   return new Promise((resolve, reject) => {
     const tmp = `${out}.part.m4a`
-    const child = spawn('/usr/bin/say', ['-v', SAY_VOICE, '-r', '200', '-o', tmp, '--file-format=m4af', '--data-format=aac', '--', text], { stdio: 'ignore' })
+    const child = spawn('/usr/bin/say', ['-v', sayVoice(), '-r', '200', '-o', tmp, '--file-format=m4af', '--data-format=aac', '--', text], { stdio: 'ignore' })
     child.on('error', reject)
     child.on('exit', async (code) => {
       if (code !== 0) return reject(new Error(`say skončil ${code}`))
@@ -330,7 +339,7 @@ const edgeUsable = () => Boolean(UV) && WANT !== 'say' && WANT !== 'browser' && 
 
 export const ttsInfo = () => {
   const provider = WANT === 'off' ? 'off' : WANT === 'elevenlabs' ? 'elevenlabs' : edgeUsable() ? 'edge' : WANT === 'browser' ? 'browser' : FALLBACK
-  return { provider, voice: provider === 'edge' ? edgeVoice().id : provider === 'say' ? SAY_VOICE : provider }
+  return { provider, voice: provider === 'edge' ? edgeVoice().id : provider === 'say' ? sayVoice() : provider }
 }
 
 /** Can the Edge voices be used right now (uv installed, not turned off, the service answering)? */
@@ -362,7 +371,7 @@ export async function synthesize(text, { voice: asked = null } = {}) {
   for (const provider of asked ? ['edge'] : chain()) {
     // No file: the page reads the sentence itself with speechSynthesis.
     if (provider === 'browser') return { url: null, file: null, provider, ms: 0, durMs: Math.round(text.length * 70), cached: false, speak: true }
-    const voice = provider === 'edge' ? edgeNow.id : provider === 'say' ? SAY_VOICE : elevenConfig().voice
+    const voice = provider === 'edge' ? edgeNow.id : provider === 'say' ? sayVoice() : elevenConfig().voice
     const ext = provider === 'say' ? 'm4a' : 'mp3'
     const hash = keyOf(provider, voice, edgeNow, text)
     const file = join(TTS_DIR, `${hash}.${ext}`)
@@ -397,13 +406,16 @@ export async function synthesize(text, { voice: asked = null } = {}) {
 
 /** Vety, ktoré Jarvis hovorí najčastejšie (úvod pred nástrojom). Sú v cache, zaznejú bez čakania. */
 export const COMMON_PHRASES = ['Pozriem kalendár.', 'Pozriem úlohy.', 'Pozriem ciele.', 'Pozriem počasie.', 'Pozriem pamäť.', 'Pozriem to.', 'Hneď to bude.', 'Zapíšem si to.', 'Rozumiem.', 'Hotovo.']
+const COMMON_PHRASES_CS = ['Podívám se do kalendáře.', 'Podívám se na úkoly.', 'Podívám se na cíle.', 'Podívám se na počasí.', 'Podívám se do paměti.', 'Podívám se na to.', 'Hned to bude.', 'Zapíšu si to.', 'Rozumím.', 'Hotovo.']
+/** The same sentences in the language Jarvis speaks right now. */
+export const commonPhrases = (lang = effectiveLang()) => (lang === 'cs' ? COMMON_PHRASES_CS : COMMON_PHRASES)
 
 /** Pri štarte servera nahrá bežné vety do cache (Edge je zadarmo, ElevenLabs sa tu nevolá nikdy). */
 export async function warmCommonPhrases() {
   if (chain()[0] !== 'edge') return
   let made = 0
   const voice = edgeVoice()
-  for (const text of COMMON_PHRASES) {
+  for (const text of commonPhrases()) {
     const hash = keyOf('edge', voice.id, voice, text)
     try {
       await stat(join(TTS_DIR, `${hash}.mp3`))

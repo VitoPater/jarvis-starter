@@ -28,7 +28,7 @@ import { AntigravityBrain } from './server/brain-antigravity.mjs'
 import { CodexBrain } from './server/brain-codex.mjs'
 import { aiProvider } from './server/provider.mjs'
 import { chatMetrics, currentTurnId, currentTurnInfo, getHistory, hudAction, initChat, onFilmChange, onUserTurn, onVoiceChange, sayText, sendChat, setVoice, standaloneCard, stopChat, ttsPlayed, voiceState } from './server/chat.mjs'
-import { CONFIG_FILE, getConfig } from './server/config.mjs'
+import { CONFIG_FILE, effectiveLang, getConfig } from './server/config.mjs'
 import { createJob, initJobs, jobDetail, jobFile, jobMedia, jobsContextNote, listJobs, loadJobs, replyJob, stopAllJobs, stopJob, waitNudge } from './server/jobs.mjs'
 import { normalizeCard } from './server/cards.mjs'
 import { mediaFile, registerPaths, servedFile, trimText } from './server/shown-media.mjs'
@@ -344,7 +344,25 @@ setOnRolesChange(() => {
   // Somebody opened the desktop: a wish that waited for the morning can be said now.
   life?.again()
 })
-initSettings({ statusChanged, primary: PRIMARY })
+initSettings({
+  statusChanged,
+  primary: PRIMARY,
+  ai: aiProvider().id,
+  // A new language is a new persona: do not wait for the periodic check (below), restart the brain when it is idle.
+  personaChanged: () => setTimeout(() => refreshPersona('zmena jazyka'), 300),
+  // Another AI in Settings (Claude, ChatGPT, Gemini): the whole server starts again, the same way
+  // `node scripts/hud.mjs --restart` does it, so jobs that still run are waited for.
+  brainChanged: () => {
+    if (!PRIMARY) return
+    setTimeout(() => {
+      try {
+        spawn(process.execPath, [join(REPO, 'scripts', 'hud.mjs'), '--restart'], { cwd: REPO, detached: true, stdio: 'ignore', windowsHide: true, env: process.env }).unref()
+      } catch (err) {
+        log('settings', `reštart sa nepodaril: ${errMsg(err)}`)
+      }
+    }, 600)
+  },
+})
 // Jarvis on the phone: login and the Cloudflare tunnel (docs/MOBIL.md). Opens the tunnel again when it was on.
 initMobile({ port: PORT, primary: PRIMARY, onStatus: () => statusChanged() })
 // Anonymous statistics, once a day: counts and choices only (server/telemetry.mjs, docs/TELEMETRIA.md).
@@ -389,7 +407,10 @@ function statusBody() {
     voice: tts.voice,
     stt: sttState(),
     sttEngine: STT_ENGINE,
-    lang: (process.env.JARVIS_LANG || 'sk').toLowerCase().startsWith('cs') ? 'cs-CZ' : 'sk-SK',
+    // From the settings (config/jarvis.json, or JARVIS_LANG in .env when the user set one), read for every status.
+    lang: effectiveLang() === 'cs' ? 'cs-CZ' : 'sk-SK',
+    // The man or woman Jarvis is: the browser's own voice follows it when it has to stand in (browser-voice.js).
+    voiceGender: getConfig().assistant?.gender === 'female' ? 'female' : 'male',
     wake: state.wake && wakeAvailable(),
     wakeAvailable: wakeAvailable(),
     mic: micStatus(),
@@ -511,12 +532,13 @@ async function pushSnapshot(reason) {
 /** The persona is built from ja.md and the config: when either changes, the brain restarts once it is idle. */
 const personaStamp = () => [join(MEMORY_DIR, FILES.me), CONFIG_FILE].map((f) => { try { return statSync(f).mtimeMs } catch { return 0 } }).join('|')
 let lastPersona = personaStamp()
-setInterval(() => {
+function refreshPersona(why = 'zmena profilu v pamäti') {
   const now = personaStamp()
   if (now === lastPersona || !brain?.proc || brain.state !== 'ready' || currentTurnId()) return
   lastPersona = now
-  brain.restart('zmena profilu v pamäti', { warmup: false }).catch((err) => log('brain', errMsg(err)))
-}, 20_000).unref()
+  brain.restart(why, { warmup: false }).catch((err) => log('brain', errMsg(err)))
+}
+setInterval(() => refreshPersona(), 20_000).unref()
 
 // ── events ────────────────────────────────────────────────────────────────
 

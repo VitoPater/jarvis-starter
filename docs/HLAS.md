@@ -8,7 +8,7 @@ Všetko podstatné sa pripraví samo pri prvom spustení, ručne netreba inštal
 | Možnosť | Čo treba | Poznámka |
 |---|---|---|
 | `edge` (predvolené) | program `uv` | Neurálny hlas od Microsoftu, zadarmo. Slovenčina aj čeština. |
-| `browser` | nič | Hlas, ktorý má tvoj prehliadač. Použije sa sám, keď chýba `uv`. |
+| `browser` | nič | Hlas, ktorý má tvoj prehliadač. Použije sa sám, keď chýba `uv` alebo internet. Jarvis si z hlasov počítača vyberie ten, ktorý sedí s jazykom a s tým, či je muž alebo žena. |
 | `say` | macOS | Systémový hlas Macu, funguje aj bez internetu. |
 | `elevenlabs` | vlastný kľúč | Platená služba, nastavuje sa v `.env`. |
 | `off` | nič | Jarvis len píše. |
@@ -57,7 +57,9 @@ a výsledky rutín. Na Macu prehráva `afplay`, na Windows PowerShell. Keď to n
 
 ## Ako Jarvis počúva
 
-V HUD podrž **medzerník**, povedz vetu a pusti.
+V HUD podrž **medzerník**, povedz vetu a pusti. Alebo raz krátko klikni na kruh vľavo dole: Jarvis počúva, kým
+nedohovoríš, a vetu odošle sám po krátkej pauze (ďalší klik ju odošle hneď, `Esc` ju zahodí). Keď nikto nič nepovie,
+po pár sekundách prestane počúvať.
 
 Predvolene Jarvis počúva **lokálnym Whisperom**: reč sa prepisuje priamo v tvojom počítači, zvuk ho neopustí
 a po slovensky aj po česky spravidla rozumie lepšie než rozpoznávanie v prehliadači. Ktorý model dostaneš,

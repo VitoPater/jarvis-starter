@@ -2,6 +2,28 @@
 
 Čo je v ktorej verzii Jarvisa nové. Najnovšia verzia je hore. Ako aktualizovať: [docs/AKTUALIZACIE.md](docs/AKTUALIZACIE.md).
 
+## 1.12.0 (2026-11-28)
+
+Veľká oprava prvého spustenia, hlavne na Windowse. Ďakujem všetkým, ktorí napísali, čo im nefungovalo.
+
+- **Prirodzený hlas funguje aj na Windowse.** Na Windowse doteraz nenabehol vôbec: každá veta čakala dvadsať sekúnd
+  a potom ju prečítal náhradný hlas počítača. Teraz hovorí Lukáš, Viktória, Antonín alebo Vlasta ako na Macu.
+- **Čeština naozaj po česky.** Jarvis nastavený na češtinu hovoril po slovensky, lebo si jeho pokyny odporovali.
+  Teraz po česky hovorí, píše karty, číta jednotky („6 hodin 20 minut") aj odpovedá z úloh na pozadí. Nastavenie
+  uložené ručne v Poznámkovom bloku sa už nestratí.
+- **Mužský hlas ostane mužský.** Keď musí zaskočiť hlas počítača (bez internetu), vyberie sa podľa toho, či je Jarvis
+  muž alebo žena. Doteraz vyhral prvý hlas daného jazyka, často ženský.
+- **Klik na kruh počúva, kým nedohovoríte.** Po krátkom kliknutí Jarvis sám spozná koniec vety a odošle ju.
+  Doteraz počúval, kým ste neklikli druhýkrát. Podržanie medzerníka funguje ako predtým.
+- **Mozog sa prepína v Nastaveniach.** V časti Mozog si vyberiete Claude, ChatGPT alebo Gemini, podľa toho, čo máte
+  v počítači nainštalované. Jarvis sa na chvíľu reštartuje a rozhovor mu ostane.
+- **Prihlásenie do Claude, ktoré vypršalo.** Jarvis to najprv skúsi sám s čerstvým spojením. Keď to nepomôže,
+  tlačidlo „Otvoriť prihlásenie" na Windowse naozaj otvorí okno aj prehliadač (predtým okno nenašlo program Claude).
+- **Inštalácia na Windowse už nekončí chybou.** Príprava aj ďalšie skripty končili hláškou „Assertion failed" a
+  chybovým kódom, hoci svoju prácu dokončili. Je to chyba Node.js na Windowse, Jarvis ju teraz obchádza.
+- **Aktualizácie na Windowse.** Nová verzia sa na Windowse nedala nainštalovať kvôli jednému súboru s mäkčeňom
+  v názve. Spúšťač na Macu sa preto volá `Spustit Jarvisa.command`, bez mäkčeňa.
+
 ## 1.11.2 (2026-11-28)
 
 - **Stiahnutie na Windowse už neblokuje antivírus.** Niektoré antivírusové programy označili stiahnutý ZIP ako vírus

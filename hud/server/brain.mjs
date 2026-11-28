@@ -87,8 +87,14 @@ export function allowedTools() {
   ]
 }
 
-/** What the Claude CLI answers when its login is missing or expired. */
-export const NOT_SIGNED_IN = /please run \/login|not logged in|oauth token (has )?expired|invalid api key|authentication_error/i
+/**
+ * What the Claude CLI answers when its login is missing or expired: "Please run /login",
+ * "OAuth token has expired", "401 OAuth access token has expired", "Failed to authenticate: OAuth
+ * session expired and could not be refreshed", an authentication_error from the API.
+ */
+export const NOT_SIGNED_IN = /please run \/login|not logged in|failed to authenticate|oauth (access )?(token|session) (has )?expired|(token|session) (has )?expired|could not be refreshed|invalid api key|authentication_error|\b401\b[^\n]{0,80}(oauth|token|unauthori[sz]ed|authenticat)|invalid (bearer|oauth) token/i
+/** The one sentence the user sees for all of them (the screen adds a button that opens the login). */
+export const SIGN_IN_TEXT = 'Claude nie je prihlásený alebo prihlásenie vypršalo.'
 
 /** The one thing that stays closed: the HUD's own access token in data/brain. It is of no use to the user and would open the HUD to another device. */
 export function deniedTools() {
@@ -131,6 +137,8 @@ export class Brain {
     this.stopping = false
     this.lastWarmupAt = 0
     this.startPromise = null
+    /** The CLI said the login ran out: the next message starts a fresh process, which reads the login again. */
+    this.authFailed = false
   }
 
   status() {
@@ -342,7 +350,14 @@ export class Brain {
     this.restartDelay = 1000
     if (job.warmup) {
       this.startMs = Date.now() - job.t0
-      log('brain', `zahriaty za ${this.startMs} ms (api ${meta.apiMs} ms, cache zápis ${usage.cacheWrite}, čítanie ${usage.cacheRead})`)
+      const failed = !(msg.subtype === 'success' && !msg.is_error)
+      const why = failed ? String(msg.result || (Array.isArray(msg.errors) ? msg.errors.join('; ') : '')) : ''
+      if (failed && NOT_SIGNED_IN.test(why)) {
+        // Known from the first second: the first message starts a fresh process (the user may sign in meanwhile).
+        this.authFailed = true
+        this.lastError = SIGN_IN_TEXT
+        log('brain', `prihlásenie: ${why.slice(0, 200)}`)
+      } else log('brain', `zahriaty za ${this.startMs} ms (api ${meta.apiMs} ms, cache zápis ${usage.cacheWrite}, čítanie ${usage.cacheRead})`)
       if (this.state === 'starting') this.setState('ready')
       return
     }
@@ -351,9 +366,25 @@ export class Brain {
       if (msg.subtype === 'success' && !msg.is_error) job.sink.done(meta)
       else {
         const text = msg.result || (Array.isArray(msg.errors) ? msg.errors.join('; ') : '') || `mozog skončil chybou (${msg.subtype})`
-        // Not signed in: the screen offers a button that opens the login window, nobody types a command.
-        if (NOT_SIGNED_IN.test(text)) job.sink.error('Claude nie je prihlásený.', { fix: 'claude_login' })
-        else job.sink.error(text)
+        if (NOT_SIGNED_IN.test(text)) {
+          log('brain', `prihlásenie: ${text.slice(0, 200)}`)
+          // A process that runs for hours can hold a login that another Claude on this computer has
+          // renewed since. A fresh process reads it again: one quiet try before anybody is bothered.
+          if (!job.retried && !job.hadText) {
+            job.retried = true
+            this.retryFresh(job).catch((err) => {
+              log('brain', `nový pokus zlyhal: ${errMsg(err)}`)
+              job.sink.error(SIGN_IN_TEXT, { fix: 'claude_login' })
+              job.resolve()
+            })
+            return
+          }
+          // Not signed in: the screen offers a button that opens the login window, nobody types a command.
+          // Once the user has signed in there, the next message must not meet the old process.
+          this.authFailed = true
+          this.lastError = SIGN_IN_TEXT
+          job.sink.error(SIGN_IN_TEXT, { fix: 'claude_login' })
+        } else job.sink.error(text)
       }
     }
     job.resolve()
@@ -364,27 +395,49 @@ export class Brain {
 
   /** Spustí turn. Promise sa vyrieši po `result` (alebo po prerušení / páde). */
   async run(ctx, sink) {
+    let fresh = false
+    if (this.authFailed && this.proc && !this.queue.length) {
+      // The last answer was "not signed in" and the user may have signed in since: start clean.
+      this.authFailed = false
+      fresh = true
+      await this.restart('po prihlásení', { warmup: false })
+    }
     if (!this.proc) await this.start('prvá správa')
     return new Promise((resolve) => {
-      const job = { ctx, sink, resolve, interrupted: false, hadText: false, blocks: null, t0: Date.now() }
-      job.timer = setTimeout(() => {
-        if (this.queue.includes(job) && !job.interrupted) {
-          sink.error('Mozog neodpovedal včas. Skúste to prosím znova.')
-          this.interruptJob(job)
-        }
-      }, TURN_TIMEOUT_MS)
-      this.queue.push(job)
-      this.setState('busy')
-      const text = `${contextLine({ via: ctx.via, film: ctx.film })}${ctx.extra ? `\n${ctx.extra}` : ''}\n${ctx.text}`
-      try {
-        this.write({ type: 'user', message: { role: 'user', content: text } })
-      } catch (err) {
-        this.queue = this.queue.filter((j) => j !== job)
-        clearTimeout(job.timer)
-        sink.error(errMsg(err))
-        resolve()
-      }
+      // A turn that already runs on a fresh process has had its second chance.
+      const job = { ctx, sink, resolve, interrupted: false, hadText: false, blocks: null, t0: Date.now(), retried: fresh }
+      this.send(job)
     })
+  }
+
+  /** Puts a turn in the queue and writes its message to the CLI. */
+  send(job) {
+    const { ctx, sink } = job
+    job.timer = setTimeout(() => {
+      if (this.queue.includes(job) && !job.interrupted) {
+        sink.error('Mozog neodpovedal včas. Skúste to prosím znova.')
+        this.interruptJob(job)
+      }
+    }, TURN_TIMEOUT_MS)
+    this.queue.push(job)
+    this.setState('busy')
+    const text = `${contextLine({ via: ctx.via, film: ctx.film })}${ctx.extra ? `\n${ctx.extra}` : ''}\n${ctx.text}`
+    try {
+      this.write({ type: 'user', message: { role: 'user', content: text } })
+    } catch (err) {
+      this.queue = this.queue.filter((j) => j !== job)
+      clearTimeout(job.timer)
+      sink.error(errMsg(err))
+      job.resolve()
+    }
+  }
+
+  /** The same turn once more on a fresh process (see onResult: a login that ran out). */
+  async retryFresh(job) {
+    await this.restart('prihlásenie vypršalo, skúšam s čerstvým procesom', { warmup: false })
+    if (job.interrupted) return job.resolve()
+    if (!this.proc) throw new Error('mozog sa nespustil')
+    this.send(job)
   }
 
   interruptJob(job) {

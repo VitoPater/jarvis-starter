@@ -10,10 +10,12 @@ import './env.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { effectiveLang, getConfig } from './config.mjs'
 import { speakable, stopTts, synthesize } from './tts.mjs'
 import { DATA_DIR, findBin, IS_MAC, IS_WIN, WIN_POWERSHELL } from './util.mjs'
 
-const SAY_VOICE = process.env.JARVIS_SAY_VOICE || (process.env.JARVIS_LANG === 'cs' ? 'Zuzana' : 'Laura')
+/** The Mac's own voice for the language Jarvis speaks now (read each time, the setting can change). */
+const sayVoice = () => process.env.JARVIS_SAY_VOICE || (effectiveLang() === 'cs' ? 'Zuzana' : 'Laura')
 /** Turned off with JARVIS_LOCAL_VOICE=0: then only the HUD speaks, nothing comes out of the speakers on its own. */
 export const localVoiceOn = () => process.env.JARVIS_LOCAL_VOICE !== '0'
 
@@ -104,7 +106,7 @@ async function playFiles(items, { stop = null } = {}) {
 /** The system's own speech synthesizer, when no voice file could be made. */
 async function systemVoice(text) {
   if (IS_MAC) {
-    const res = await run('/usr/bin/say', ['-v', SAY_VOICE, '--', text])
+    const res = await run('/usr/bin/say', ['-v', sayVoice(), '--', text])
     if (res.code === 0) return true
     return (await run('/usr/bin/say', ['--', text])).code === 0
   }
@@ -112,14 +114,18 @@ async function systemVoice(text) {
     const script = [
       'Add-Type -AssemblyName System.Speech',
       '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
-      "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match '^(sk|cs)' } | Select-Object -First 1",
+      '$all = $s.GetInstalledVoices() | Where-Object { $_.Enabled }',
+      // The chosen language and the man or woman from the settings first, then the language alone, then the neighbour's.
+      '$v = $all | Where-Object { $_.VoiceInfo.Culture.Name -like "$($env:J_LANG)*" -and "$($_.VoiceInfo.Gender)" -eq $env:J_GENDER } | Select-Object -First 1',
+      'if (-not $v) { $v = $all | Where-Object { $_.VoiceInfo.Culture.Name -like "$($env:J_LANG)*" } | Select-Object -First 1 }',
+      "if (-not $v) { $v = $all | Where-Object { $_.VoiceInfo.Culture.Name -match '^(sk|cs)' } | Select-Object -First 1 }",
       'if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }',
       '$s.Speak($env:J_TEXT)',
     ].join('\n')
-    return (await powershell(script, { J_TEXT: text })).code === 0
+    return (await powershell(script, { J_TEXT: text, J_LANG: effectiveLang(), J_GENDER: getConfig().assistant?.gender === 'female' ? 'Female' : 'Male' })).code === 0
   }
   const espeak = findBin('espeak-ng') ?? findBin('espeak')
-  return espeak ? (await run(espeak, ['-v', 'sk', text])).code === 0 : false
+  return espeak ? (await run(espeak, ['-v', effectiveLang(), text])).code === 0 : false
 }
 
 // ── the alarm sound ─────────────────────────────────────────────────────
