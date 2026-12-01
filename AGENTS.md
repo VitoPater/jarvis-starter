@@ -54,7 +54,8 @@ rozhovorom na ploche. Ty nevypĺňaš dotazník a na nič sa nepýtaš.
    - **Ako stránka v prehliadači**: obyčajná karta v jeho prehliadači, ktorú si otvorí, keď chce. Povedz na rovinu, že hovoriť, zvoniť budíkom a pripomínať nahlas vie Jarvis, len keď je stránka otvorená. `--surface browser`
 
    Na Macu je plocha aj appka tá istá appka Jarvis, len inak položená, a obe sú dobrá voľba: nech vyberie, čo mu je bližšie. Keď nevie alebo je mu to jedno, ber plochu. Na Windows ber appku (plocha tam nie je, neponúkaj ju). Zmeniť sa to dá kedykoľvek v Nastaveniach Jarvisa, časť Plocha: Jarvis sa presťahuje hneď a býva vždy len na jednom mieste (na Macu sa appka sama presunie z plochy do okna alebo späť a pri stránke v prehliadači vráti plochu a zavrie sa, na Windows sa okno appky zavrie, kartu v prehliadači si používateľ zavrie sám).
-5. Spusti prípravu: `node scripts/setup.mjs --ai claude --surface desktop` (alebo `--ai codex`, `--ai antigravity`, podľa toho, kto si; `--surface` podľa odpovede). Trvá dve až pätnásť minút, podľa internetu:
+5. **Ak si Codex:** príprava, `codex login` aj `node scripts/hud.mjs` musia bežať mimo sandboxu, lebo Jarvis, ktorého spustíš v sandboxe, v ňom ostane a nevie zapisovať do `.codex` (hláška „failed to initialize in-process app-server client"). Požiadaj používateľa o súhlas so spustením týchto príkazov mimo sandboxu a jednou vetou povedz prečo.
+   Spusti prípravu: `node scripts/setup.mjs --ai claude --surface desktop` (alebo `--ai codex`, `--ai antigravity`, podľa toho, kto si; `--surface` podľa odpovede). Trvá dve až pätnásť minút, podľa internetu:
    nainštaluje súčasti obrazovky, pomocníka `uv`, **lokálny Whisper** na rozpoznávanie reči (model vyberie podľa výkonu počítača
    a voľného miesta na disku; slabý alebo plný počítač ostane pri rozpoznávaní v prehliadači), **yt-dlp** a skladbu, ktorou
    budík zvoní, a nakoniec položí Jarvisa na plochu a zapne mu štart po prihlásení. Na Macu si pri ploche aj pri appke postaví appku
@@ -313,6 +314,7 @@ Pamäť v `memory/`, `config/jarvis.json`, `.env` a `data/` sa pri aktualizácii
 | Príznak | Čo skontrolovať |
 |---|---|
 | Na ploche svieti „offline" alebo „chyba" | Prihlásenie (`claude auth status`, `codex login status` alebo `node scripts/antigravity.mjs status`), `node scripts/hud.mjs --info` (pole `brainError`), log `data/logs/hud-server.log`. |
+| „Codex nemôže zapisovať do svojho priečinka" alebo „in-process app-server client" | Jarvis beží v sandboxe Codexu: `node scripts/hud.mjs` mimo sandboxu (so súhlasom), alebo dvojklik na `Spustit Jarvisa`. Server, ktorý ostal v sandboxe, sa pri tom nahradí. Ak nie, priečinok `.codex` patrí inému účtu alebo ho stráži antivírus. `node scripts/doctor.mjs` to ukáže. |
 | Jarvis nehovorí | V okne treba raz kliknúť (prehliadač bez toho nepustí zvuk). Pole `tts` v `--info`: bez `uv` hovorí náhradným hlasom. |
 | Zle rozumie | `node scripts/voice.mjs` ukáže, čo rozpoznáva reč a prečo. `node scripts/voice.mjs prepare` pripraví Whisper. Podrobnosti `docs/HLAS.md`. |
 | Medzerník nenahráva | Povolenie mikrofónu pre stránku alebo appku. |

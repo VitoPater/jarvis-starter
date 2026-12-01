@@ -2,6 +2,16 @@
 
 Čo je v ktorej verzii Jarvisa nové. Najnovšia verzia je hore. Ako aktualizovať: [docs/AKTUALIZACIE.md](docs/AKTUALIZACIE.md).
 
+## 1.12.1 (2026-12-01)
+
+Oprava pre tých, ktorí majú Jarvisa na ChatGPT (Codex).
+
+- **Hláška „failed to initialize in-process app-server client".** Vznikne, keď Codex nemôže zapisovať do svojho
+  priečinka, najčastejšie preto, že Jarvisa spustil sám Codex vo svojom uzavretom prostredí. Jarvis teraz povie po
+  ľudsky, čo sa deje a čo s tým, a príprava na to upozorní hneď. Po spustení mimo Codexu sa zaseknutý Jarvis sám nahradí.
+- **ChatGPT na Windowse s dlhým zoznamom programov.** Jarvis neodpovedal a hlásil „The command line is too long".
+  Nastavenia teraz Codexu odovzdáva inou cestou a do limitu Windowsu sa zmestí.
+
 ## 1.12.0 (2026-11-28)
 
 Veľká oprava prvého spustenia, hlavne na Windowse. Ďakujem všetkým, ktorí napísali, čo im nefungovalo.

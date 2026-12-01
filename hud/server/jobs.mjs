@@ -437,7 +437,7 @@ async function startProcess(j) {
   proc.on('exit', (code, signal) => {
     if (j.proc !== proc) return
     if (j.stopping) return finish(j, 'stopped')
-    if (!resultSeen) finish(j, 'error', { error: `${provider.product} skončil (${signal ?? code}) ${stderr.trim().split('\n').pop() ?? ''}` })
+    if (!resultSeen) finish(j, 'error', { error: provider.explain?.(stderr) ?? `${provider.product} skončil (${signal ?? code}) ${stderr.trim().split('\n').pop() ?? ''}` })
   })
   proc.on('error', (err) => finish(j, 'error', { error: errMsg(err) }))
 }

@@ -20,6 +20,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { antigravityInstall } from './antigravity.mjs'
+import { explainCodexExit } from './codex-home.mjs'
 import { getConfig } from './config.mjs'
 import { MEMORY_DIR } from './memory/index.mjs'
 import { DATA_DIR, HOME, REPO, ROOT, agentEnv, findBin, withPath } from './util.mjs'
@@ -97,6 +98,8 @@ export const PROVIDERS = {
     id: 'codex',
     name: 'ChatGPT',
     product: 'Codex',
+    /** A readable reason for a run that ended without a result, from what the CLI printed (null: none known). */
+    explain: (stderr) => explainCodexExit(stderr, cleanEnv()),
     plan: 'ChatGPT Plus alebo Pro',
     /** Model routing (routing.mjs): Codex keeps its model and turns the reasoning effort up or down. */
     efforts: { light: 'low', normal: 'medium', heavy: 'high' },
@@ -286,7 +289,7 @@ export async function runAgent({ prompt, contextFile = null, model = jobModel(),
       done = true
       clearTimeout(timer)
       if (last) resolve(last)
-      else reject(new Error(`${provider.product} skončil (${code}): ${err.trim().split('\n').pop() ?? 'bez výstupu'}`))
+      else reject(new Error(provider.explain?.(err) ?? `${provider.product} skončil (${code}): ${err.trim().split('\n').pop() ?? 'bez výstupu'}`))
     })
   })
 }

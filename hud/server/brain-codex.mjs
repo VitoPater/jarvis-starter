@@ -13,6 +13,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { explainCodexExit } from './codex-home.mjs'
 import { MEMORY_DIR } from './memory/index.mjs'
 import { buildPersona, contextLine } from './persona.mjs'
 import { PROVIDERS, cleanEnv } from './provider.mjs'
@@ -24,6 +25,8 @@ const TURN_TIMEOUT_MS = Number(process.env.JARVIS_TURN_TIMEOUT_MS || 150_000)
 const MAX_TURNS_PER_SESSION = Number(process.env.JARVIS_MAX_TURNS || 30)
 const HOME_DIR = join(BRAIN_DIR, 'codex')
 const TOKEN_FILE = join(BRAIN_DIR, 'brain-token')
+/** What the MCP servers get from the environment Codex runs in. */
+const MCP_ENV = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'JARVIS_CONFIG', 'PORT', 'HUD_PORT', 'HUD_URL', 'HUD_BRAIN_TOKEN_FILE', 'JARVIS_MEMORY_DIR', 'JARVIS_DATA_DIR']
 
 /** A TOML value for `-c key=value` (strings and tables of strings; JSON escapes are valid TOML). */
 const toml = (v) => (Array.isArray(v) ? `[${v.map(toml).join(',')}]` : typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${k}=${toml(x)}`).join(',')}}` : JSON.stringify(String(v)))
@@ -44,6 +47,7 @@ export class CodexBrain {
     this.lastError = null
     this.model = MODEL || 'codex'
     this.mcpArgs = []
+    this.env = {}
   }
 
   status() {
@@ -68,12 +72,12 @@ export class CodexBrain {
     await mkdir(HOME_DIR, { recursive: true })
     await writeFileAtomic(join(HOME_DIR, 'AGENTS.md'), buildPersona(), 0o600)
     await writeFileAtomic(TOKEN_FILE, `${this.token}\n`, 0o600)
-    // Only what the MCP servers need, not the whole environment of the HUD.
-    const base = cleanEnv()
-    const env = { HUD_URL: this.hudUrl, HUD_BRAIN_TOKEN_FILE: TOKEN_FILE, JARVIS_MEMORY_DIR: MEMORY_DIR, JARVIS_DATA_DIR: DATA_DIR }
-    for (const key of ['PATH', 'Path', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'JARVIS_CONFIG', 'PORT', 'HUD_PORT']) if (base[key]) env[key] = base[key]
-    const server = (file) => ({ command: process.execPath, args: [join(ROOT, 'server/mcp', file)], env })
-    this.mcpArgs = Object.entries({ memory: server('memory.mjs'), computer: server('computer.mjs'), 'jarvis-hud': server('jarvis-hud.mjs') }).flatMap(([name, s]) => ['-c', `mcp_servers.${name}.command=${toml(s.command)}`, '-c', `mcp_servers.${name}.args=${toml(s.args)}`, '-c', `mcp_servers.${name}.env=${toml(s.env)}`])
+    // Only what the MCP servers need, not the whole environment of the HUD. The values travel in the
+    // environment of Codex and the arguments only name them: PATH three times over would not fit into
+    // the 8191 characters Windows allows for a command that goes through codex.cmd.
+    this.env = { ...cleanEnv(), HUD_URL: this.hudUrl, HUD_BRAIN_TOKEN_FILE: TOKEN_FILE, JARVIS_MEMORY_DIR: MEMORY_DIR, JARVIS_DATA_DIR: DATA_DIR }
+    const names = MCP_ENV.filter((key) => this.env[key])
+    this.mcpArgs = Object.entries({ memory: 'memory.mjs', computer: 'computer.mjs', 'jarvis-hud': 'jarvis-hud.mjs' }).flatMap(([name, file]) => ['-c', `mcp_servers.${name}.command=${toml(process.execPath)}`, '-c', `mcp_servers.${name}.args=${toml([join(ROOT, 'server/mcp', file)])}`, '-c', `mcp_servers.${name}.env_vars=${toml(names)}`])
     this.proc = { pid: null }
     this.thread = null
     this.turns = 0
@@ -110,7 +114,7 @@ export class CodexBrain {
       ]
       let child
       try {
-        child = spawnBin(PROVIDERS.codex.bin(), args, { cwd: HOME_DIR, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+        child = spawnBin(PROVIDERS.codex.bin(), args, { cwd: HOME_DIR, env: this.env, stdio: ['pipe', 'pipe', 'pipe'] })
       } catch (err) {
         this.job = null
         this.setState('ready')
@@ -175,7 +179,11 @@ export class CodexBrain {
       child.on('exit', (code, signal) => {
         // A thread Codex no longer knows (history cleared) would fail every turn: start a new one next time.
         if (!usage && !job.interrupted) this.thread = null
-        end(() => sink.error(`Codex skončil (${signal ?? code}). ${err.trim().split('\n').pop() ?? ''}`.trim()))
+        end(() => {
+          const text = explainCodexExit(err, cleanEnv()) ?? `Codex skončil (${signal ?? code}). ${err.trim().split('\n').pop() ?? ''}`.trim()
+          this.lastError = text
+          sink.error(text)
+        })
       })
     })
   }

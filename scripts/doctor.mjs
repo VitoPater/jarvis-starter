@@ -12,6 +12,7 @@ import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { DATA_DIR, IS_MAC, IS_WIN, LABEL, PORT, REPO, TASK_FOLDER, findBin, has, hudAlive, parseArgs, sh } from './lib.mjs'
 import { INSTALL_HINT, antigravityStatus } from '../hud/server/antigravity.mjs'
+import { CODEX_HOME_FIX, codexHomeProblem, codexHomeText } from '../hud/server/codex-home.mjs'
 import { aiProvider, cleanEnv } from '../hud/server/provider.mjs'
 import { prepareNeeded, prepareRunning, sttSummary } from '../hud/server/stt-plan.mjs'
 import { OLD_MAC_IDS, macAppPath, macAppState, parsePlistStrings, resolveSurface } from '../hud/server/surface.mjs'
@@ -48,6 +49,8 @@ if (ai.id === 'antigravity') {
   if (codex) {
     const ver = await sh(codex, ['--version'])
     add('claude', ver.code === 0, 'Codex CLI (ChatGPT)', ver.out.split('\n')[0] || codex, '')
+    const problem = codexHomeProblem(cleanEnv())
+    add('codex-home', !problem, 'Priečinok Codexu', problem ? codexHomeText(problem) : 'dá sa doň zapisovať', problem ? CODEX_HOME_FIX : '')
     const auth = await sh(codex, ['login', 'status'])
     const ok = auth.code === 0 && /logged in/i.test(auth.out)
     login = { loggedIn: ok, subscriptionType: ok ? 'chatgpt' : null }

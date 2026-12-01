@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { INSTALL_HINT, antigravityStatus } from '../hud/server/antigravity.mjs'
+import { CODEX_HOME_FIX, codexHomeProblem, codexHomeText } from '../hud/server/codex-home.mjs'
 import { PROVIDERS, cleanEnv } from '../hud/server/provider.mjs'
 import { STEPS, SETUP_FILE, getSetup, noteSetup } from '../hud/server/setup.mjs'
 import { normalizeSurface, surfacesFor } from '../hud/server/surface.mjs'
@@ -157,6 +158,8 @@ if (!ai.bin()) {
   else if (s.needsLogin) step('ai', false, 'Antigravity nie je prihlásený.', 'Spusti: node scripts/antigravity.mjs login (otvorí sa prehliadač, prihlás sa účtom Google)')
   else step('ai', false, 'Antigravity sa nepodarilo spustiť.', String(s.error ?? '').slice(0, 300) || 'Skús: node scripts/antigravity.mjs status')
 } else {
+  const problem = codexHomeProblem(cleanEnv())
+  if (problem) step('codex-home', false, codexHomeText(problem), CODEX_HOME_FIX)
   const auth = await sh(ai.bin(), ['login', 'status'])
   step('ai', auth.code === 0 && /logged in/i.test(auth.out), auth.code === 0 && /logged in/i.test(auth.out) ? 'Mozog: ChatGPT cez Codex.' : 'Codex nie je prihlásený.', 'Spusti: codex login')
 }

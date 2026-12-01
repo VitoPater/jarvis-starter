@@ -42,6 +42,8 @@ import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DATA_DIR, HUD_URL, IS_MAC, IS_WIN, LOG_DIR, PORT, REPO, WIN_POWERSHELL, findBin, has, hudAlive, parseArgs, postHud, sh, winSys } from './lib.mjs'
+import { CODEX_HOME_FIX, codexHomeProblem, codexHomeText } from '../hud/server/codex-home.mjs'
+import { aiProvider, cleanEnv } from '../hud/server/provider.mjs'
 import { prepareNeeded, prepareRunning, readProgress } from '../hud/server/stt-plan.mjs'
 import { MAC_CHROMIUM, OLD_MAC_IDS, appProfile, appWindowLaunch, appWindowPids, macAppPath, macAppPids, macAppState, ownBrowserRunning, resolveSurface } from '../hud/server/surface.mjs'
 import { ensureLauncher } from './launcher.mjs'
@@ -220,8 +222,26 @@ async function openWindow() {
   return { ...r, text: `${r.text}${icon}` }
 }
 
+/** Does the running server sit somewhere Codex cannot work (started from inside its sandbox)? Versions before 1.12.1 do not say. */
+async function serverBlocked() {
+  try {
+    const res = await fetch(`${HUD_URL}/api/setup`, { signal: AbortSignal.timeout(3000) })
+    return (await res.json())?.codexBlocked === true
+  } catch {
+    return false
+  }
+}
+
 async function startServer() {
-  if (await hudAlive()) return true
+  const problem = aiProvider().id === 'codex' ? codexHomeProblem(cleanEnv()) : null
+  if (problem) console.log(`! ${codexHomeText(problem)} ${CODEX_HOME_FIX}`)
+  if (await hudAlive()) {
+    // Started here Codex would work, in the running server it does not: a fresh server takes over.
+    if (problem || !(await serverBlocked())) return true
+    console.log('Jarvis beží tam, kde sa nevie spojiť s ChatGPT. Spúšťam ho znova.')
+    await stopServer()
+    await new Promise((r) => setTimeout(r, 600))
+  }
   mkdirSync(LOG_DIR, { recursive: true })
   const log = openSync(join(LOG_DIR, 'hud-server.log'), 'a')
   const child = spawn(process.execPath, [join(REPO, 'hud', 'server.mjs')], { cwd: REPO, detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, PORT: String(PORT) } })

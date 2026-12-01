@@ -26,7 +26,8 @@ import { songList } from './server/alarm-sound.mjs'
 import { Brain, EFFORT, MODEL } from './server/brain.mjs'
 import { AntigravityBrain } from './server/brain-antigravity.mjs'
 import { CodexBrain } from './server/brain-codex.mjs'
-import { aiProvider } from './server/provider.mjs'
+import { codexHomeProblem } from './server/codex-home.mjs'
+import { aiProvider, cleanEnv } from './server/provider.mjs'
 import { chatMetrics, currentTurnId, currentTurnInfo, getHistory, hudAction, initChat, onFilmChange, onUserTurn, onVoiceChange, sayText, sendChat, setVoice, standaloneCard, stopChat, ttsPlayed, voiceState } from './server/chat.mjs'
 import { CONFIG_FILE, effectiveLang, getConfig } from './server/config.mjs'
 import { createJob, initJobs, jobDetail, jobFile, jobMedia, jobsContextNote, listJobs, loadJobs, replyJob, stopAllJobs, stopJob, waitNudge } from './server/jobs.mjs'
@@ -667,6 +668,8 @@ async function setupBody() {
     setup: getSetup(),
     brain: MOCK_ALL ? 'mock' : brain.status().state,
     brainError: brain?.status().lastError ?? null,
+    /** Codex cannot write into its own folder from this server (codex-home.mjs): hud.mjs replaces such a server. */
+    codexBlocked: AI.id === 'codex' && !MOCK_ALL && Boolean(codexHomeProblem(cleanEnv())),
     memoryDir: MEMORY_DIR,
     notes: mem.notes,
     tts: ttsInfo().provider,
