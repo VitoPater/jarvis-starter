@@ -28,6 +28,7 @@
     "media": "node scripts/media.mjs",
     "voice": "node scripts/voice.mjs",
     "activity": "node scripts/activity.mjs",
+    "cooking": "node scripts/cooking.mjs",
     "garmin": "node scripts/garmin.mjs",
     "test": "node --test test/*.test.mjs scripts/test/*.test.mjs"
   },
