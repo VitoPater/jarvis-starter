@@ -10,6 +10,10 @@ Každý dostane to isté jadro: poštu, úlohy, kalendár, pamäť, hlas a budí
 „Chcem sledovať financie." „Stráž mi termíny v škole." „Napoj sa na moju appku." Jarvis si to pripojí,
 doprogramuje a pridá na plochu ako nový orb. Začína s málom a rastie s tebou.
 
+## Vařící senzor
+
+Pokud máš na Macu spuštěné API Vařícího senzoru na portu 8080, příkaz `npm run cooking -- open` otevře rozbor vaření pro Gemini Apps. Po uložení receptu použij `npm run cooking -- summary ID_RECEPTU`. Pro čtení nastav v prostředí Jarvisu stejný KITCHEN_TOKEN jako u senzoru. Příkaz vrátí energii receptu a označí případné chybějící údaje.
+
 ## Ako začať
 
 Netreba vedieť programovať ani poznať terminál. Sú to štyri kroky a trvajú pár minút.
