@@ -23,6 +23,17 @@ export function systemLang(env = process.env) {
     } catch {
       // no locale data: the environment has to do
     }
+    // Windows keeps the display language and the region in the registry. Node's own locale there
+    // can stay English on a Czech Windows, so the registry is asked as well.
+    if (process.platform === 'win32') {
+      for (const [key, value] of [['HKCU\\Control Panel\\International', 'LocaleName'], ['HKCU\\Control Panel\\Desktop', 'PreferredUILanguages'], ['HKCU\\Control Panel\\Desktop\\MuiCached', 'MachinePreferredUILanguages']]) {
+        try {
+          seen.push(...(execFileSync('reg.exe', ['query', key, '/v', value], { encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).match(/\b[a-z]{2}-[A-Z]{2}\b/g) ?? []))
+        } catch {
+          // value not set
+        }
+      }
+    }
     // macOS keeps the language and the region in its own preferences, not in the environment.
     if (process.platform === 'darwin') {
       for (const key of ['AppleLocale', 'AppleLanguages']) {
@@ -41,7 +52,8 @@ export function systemLang(env = process.env) {
 
 const DEFAULTS = {
   name: '',
-  address: 'pane',
+  /** Empty until the user says how to be addressed: a "pane" for a woman is worse than none. */
+  address: '',
   formal: true,
   city: 'Bratislava',
   language: 'sk',
@@ -97,7 +109,12 @@ export function getConfig() {
     mtime = 0
   }
   if (cache.value && cache.mtime === mtime) return cache.value
-  const raw = (mtime ? read(CONFIG_FILE) : null) ?? read(EXAMPLE_FILE) ?? {}
+  const own = mtime ? read(CONFIG_FILE) : null
+  // The file is there but cannot be read this moment: another process is writing it (empty for an
+  // instant, locked on Windows). The last good settings stay and are not cached under this mtime, so
+  // the next call reads again. Falling back to the example here gave one reply the default voice and name.
+  if (mtime && !own && cache.value && cache.mtime > 0) return cache.value
+  const raw = own ?? read(EXAMPLE_FILE) ?? {}
   const value = { ...DEFAULTS, ...raw, configured: Boolean(mtime) }
   // Before the onboarding nothing is scheduled: the example routines are only a template.
   value.routines = (mtime && Array.isArray(raw.routines) ? raw.routines : [])
@@ -126,8 +143,10 @@ export function getConfig() {
   // The user's birthday, with or without the year (Jarvis wishes on the day: server/life.mjs).
   value.birthday = /^(\d{4}-)?\d{2}-\d{2}$/.test(String(raw.birthday ?? '')) ? String(raw.birthday) : null
   // No language chosen yet: the one the computer is set to. Jarvis corrects it himself when the
-  // user turns out to speak the other one (persona.mjs).
-  value.language = langOf(raw.language ?? systemLang())
+  // user turns out to speak the other one (persona.mjs). The example config is only a template:
+  // its "sk" must not decide for a computer set to Czech, and its "pane" not for a woman.
+  value.language = langOf((mtime ? raw.language : null) ?? systemLang())
+  if (!mtime) value.address = ''
   // Everything else in Jarvis (and every worker it starts) reads the language from JARVIS_LANG.
   // Without the variable in .env, the config's language stands in for it.
   if (!ENV_LANG) {

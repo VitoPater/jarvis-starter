@@ -10,6 +10,7 @@ import { autoCard } from './autocards.mjs'
 import { normalizeCard } from './cards.mjs'
 import { logTurn } from './chatlog.mjs'
 import { runMock } from './mock.mjs'
+import { knownOrb } from './orbs.mjs'
 import { clientCount, send, sendHud } from './sse.mjs'
 import { state } from './state.mjs'
 import { HIDDEN_TOOLS, NODES, toolMeta } from './tools-meta.mjs'
@@ -173,9 +174,19 @@ export function ttsPlayed(turnId, seq) {
 
 const localQueue = []
 let localPlaying = null
+/** Only macOS has a built-in player for this; elsewhere the voice needs the HUD page open. */
+const localPlayable = (clip) => IS_MAC && Boolean(clip?.file) && !clip.speak
+/**
+ * Who plays one reply, decided at its first sound and kept to its end: the server's speakers (no
+ * window open) or the window that owns the voice. Decided per sentence, a window that connected (or
+ * reconnected) in the middle of a reply played the rest while the speakers were still saying the
+ * sentence before: two voices at once.
+ */
+const playsLocally = (clip) => clientCount() === 0 && localPlayable(clip)
+/** The `tts` event for the windows. A reply the speakers play goes to them without the sound. */
+const ttsEvent = (id, clip, local) => ({ turn: id, seq: clip.seq, url: local ? null : clip.url, text: clip.text, last: clip.last, ms: clip.ms ?? 0, durMs: clip.durMs ?? 0, speak: !local && clip.speak === true, ...(local ? { local: true } : {}) })
 function playLocal(file) {
-  // Only macOS has a built-in player for this; elsewhere the voice needs the HUD page open.
-  if (!IS_MAC || !file || file.startsWith('/tts/')) return
+  if (!file) return
   localQueue.push(file)
   if (!localPlaying) nextLocal()
 }
@@ -219,6 +230,7 @@ function makeTurn({ text, via, silent, mock, scenario, attachments = [] }) {
     scenario,
     film: state.film,
     playEnd: 0,
+    local: null,
     lastSeq: null,
     lastAudioSeq: -1,
     metric: null,
@@ -229,23 +241,43 @@ function makeTurn({ text, via, silent, mock, scenario, attachments = [] }) {
       turn.lastAudioSeq = clip.seq
       if (turn.firstAudioMs === null) {
         turn.firstAudioMs = Date.now() - turn.t0
-        if (turn.metric) turn.metric.firstAudioMs = turn.firstAudioMs
+        // A short answer is often written out before its first sentence is spoken: the line that closed
+        // the turn said "prvý zvuk –" then, so the sound gets its own line.
+        if (turn.metric) {
+          turn.metric.firstAudioMs = turn.firstAudioMs
+          log('chat', `turn ${turn.id} prvý zvuk ${turn.firstAudioMs} ms (po texte)`)
+        }
       }
       turn.playEnd = Math.max(turn.playEnd, Date.now()) + (clip.durMs ?? 0)
       if (voice.state !== 'speaking') setVoice('speaking', { turn: id })
-      if (clientCount() === 0) playLocal(clip.file)
+      turn.local ??= playsLocally(clip)
+      if (turn.local) playLocal(clip.file)
     }
     if (clip.last) {
       turn.lastSeq = clip.seq
       if (turn.playEnd) scheduleIdle(turn)
       else if (!current?.active || current === turn) setVoice('idle', { turn: id })
     }
-    send('tts', { turn: id, seq: clip.seq, url: clip.url, text: clip.text, last: clip.last, ms: clip.ms ?? 0, durMs: clip.durMs ?? 0, speak: clip.speak === true })
+    send('tts', ttsEvent(id, clip, turn.local === true))
   })
   turn.splitter = new SentenceSplitter((sentence) => {
     if (!turn.silent) turn.queue.push(sentence)
   })
   return turn
+}
+
+/**
+ * A reply that is written out but still speaking (its sentences are still being made or played):
+ * the rest of it is dropped, so the next reply never talks over it. `silent` leaves what the window
+ * already has playing alone (Jarvis speaking up on his own waits for silence anyway).
+ */
+function hush(turn, { silent = false } = {}) {
+  if (!turn) return
+  turn.finishing = false
+  turn.queue.cancel()
+  if (silent) return
+  send('tts', { turn: turn.id, stop: true })
+  stopLocal()
 }
 
 /** Attachments as the page sees them: no absolute paths. */
@@ -407,6 +439,7 @@ export function sendChat({ text, via = 'text', mock = false, silent = false, sce
   const message = clean(text, 2000)
   if (!message) throw Object.assign(new Error('chýba text'), { status: 400 })
   if (current?.active) stopChat('nová správa')
+  else if (current?.finishing) hush(current, { silent: hidden === true })
   clearTimeout(idleTimer)
   const useMock = mockAll || mock || !brain
   const files = Array.isArray(attachments) ? attachments.filter((a) => a?.path && a?.rel).slice(0, 12) : []
@@ -441,10 +474,10 @@ export function sendChat({ text, via = 'text', mock = false, silent = false, sce
 export function stopChat(reason = 'stop') {
   const turn = current
   if (!turn?.active) {
-    stopLocal()
+    // Hlas dohráva už hotový turn: zvyšok jeho viet sa už nevyrába, UI ho stíši podľa tts stop.
+    if (turn) hush(turn)
+    else stopLocal()
     if (voice.state === 'speaking' || voice.state === 'thinking') setVoice('idle')
-    // Hlas dohráva už hotový turn: UI ho stíši podľa tts stop.
-    if (turn) send('tts', { turn: turn.id, stop: true })
     return { stopped: false, turn: turn?.id ?? null }
   }
   if (!turn.mock) brain?.interrupt(reason)
@@ -462,6 +495,13 @@ export const chatMetrics = () => metrics
 export function hudAction(body) {
   const action = body?.action
   if (action === 'log') return hudLog(body)
+  // hud_open: the screen flies into a planet (its panel and its items), or back out of it with orb null.
+  if (action === 'open') {
+    const orb = body.orb === null || body.orb === undefined || body.orb === 'none' ? null : clean(body.orb, 48)
+    if (orb && !knownOrb(orb)) return { ok: false, error: `planétu ${orb} nepoznám` }
+    send('world', { open: orb })
+    return { ok: true }
+  }
   if (!current?.active) return { ok: false, error: 'žiadny bežiaci turn, kartu ani focus nie je kam ukázať' }
   const sink = current.sink
   if (action === 'auto') {
@@ -484,13 +524,15 @@ export function sayText(text) {
   if (!message) throw Object.assign(new Error('chýba text'), { status: 400 })
   const id = `say-${++saySeq}`
   let playEnd = 0
+  let local = null
   const q = speechQueue((clip) => {
     if (clip.url || clip.speak) {
       playEnd = Math.max(playEnd, Date.now()) + (clip.durMs ?? 0)
       if (voice.state !== 'speaking') setVoice('speaking', { turn: id })
+      local ??= playsLocally(clip)
+      if (local) playLocal(clip.file)
     }
-    send('tts', { turn: id, seq: clip.seq, url: clip.url, text: clip.text, last: clip.last, ms: clip.ms ?? 0, durMs: clip.durMs ?? 0, speak: clip.speak === true })
-    if (clip.url && clientCount() === 0) playLocal(clip.file)
+    send('tts', ttsEvent(id, clip, local === true))
     if (clip.last) setTimeout(() => voice.state === 'speaking' && !current?.active && setVoice('idle', { turn: id }), Math.max(0, playEnd - Date.now()) + 500)
   })
   const splitter = new SentenceSplitter((s) => q.push(s))

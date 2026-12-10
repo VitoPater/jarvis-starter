@@ -108,7 +108,7 @@ export function createUI({ capture }) {
     `<span class="chip chip-model" id="chip-model" data-tip="Model|Ktorým modelom práve odpovedám v rozhovore.">${icon('model')}<span></span></span>`,
     `<button type="button" class="chip chip-wake" id="chip-voice" data-tip="Hlas a počúvanie|Akým hlasom hovorím. Klik zapne Ahoj Jarvis: stačí ma osloviť a netreba držať medzerník.">${icon('speaker')}<span>Hlas</span></button>`,
     `<span class="chip chip-life" id="chip-life" data-tip="Pamäť|Poznámky o vás, z ktorých čerpám. Sú len vo vašom počítači, v priečinku memory.">${icon('pamat')}<span>Pamäť</span></span>`,
-    `<button type="button" class="chip chip-hands is-off" id="chip-hands" data-tip="Ovládanie rukami|Zapne kameru. Kurzor ide za dlaňou a štipnutím prstov kliknete. Obraz neopúšťa počítač." aria-label="Ovládanie rukami" aria-pressed="false">${icon('kamera')}<span>Ruky</span></button>`,
+    `<button type="button" class="chip chip-hands is-off" id="chip-hands" data-tip="Kamera|Zapne kameru. Keď sa ma opýtate, čo držíte alebo čo robíte, pozriem sa cez ňu, a rukou viete ovládať kurzor: štipnutím prstov kliknete. Obraz ostáva v počítači, kým sa nepozriem." aria-label="Kamera" aria-pressed="false">${icon('kamera')}<span>Kamera</span></button>`,
     `<button type="button" class="chip chip-film" id="chip-film" data-tip="Režim natáčania|Skryjem súkromné veci (mená, správy, obsah pamäte), aby ste mohli nahrávať alebo zdieľať obrazovku. Klávesa N.">${icon('film')}<span>Natáčanie</span></button>`,
     `<button type="button" class="chip chip-mobile" id="chip-mobile" data-tip="Mobil zapnutý|Som dostupný aj z mobilu cez tunel Cloudflare, pre toho, kto pozná váš e-mail a heslo. Klik otvorí Nastavenia, časť Mobil." hidden>${icon('mobile')}<span>Mobil zapnutý</span></button>`,
     `<button type="button" class="chip chip-set" id="chip-set" data-tip="Nastavenia|Hlas, oslovenie, počúvanie, mozog a plocha." aria-label="Nastavenia">${icon('sliders')}</button>`,
@@ -732,7 +732,8 @@ export function createUI({ capture }) {
 
   // ── príkazový riadok ──
   const PLACEHOLDER = {
-    idle: 'Povedz Jarvisovi…',
+    // Where one types, the key that talks: without it nobody knows Space is the microphone.
+    idle: 'Napíš, alebo podrž medzerník a hovor…',
     listening: 'Počúvam…',
     transcribing: 'Prepisujem…',
     thinking: 'Jarvis premýšľa…',

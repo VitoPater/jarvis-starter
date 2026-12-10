@@ -1,17 +1,23 @@
-// Hand control: the camera sees the user's hands and they move a cursor over the desktop.
+// The camera: Jarvis looks through it when he is asked, and the user's hands move a cursor over
+// the desktop.
 //
 //   one hand             the palm leads the cursor
 //   pinch                thumb and forefinger together and apart again: a click
 //   pinch and move       a drag: turns the world, moves the camera window
 //   both hands pinched   pulled apart or together: zoom
 //
-// The picture never leaves this page. It is read here, by a model that runs in the browser
-// (MediaPipe Hand Landmarker from /vendor, the model file comes from /api/hands/model).
-// Gestures become ordinary pointer and wheel events, so everything a mouse can do works by hand
-// and no other part of the HUD needs to know about hands.
+// The hands are read here, by a model that runs in the browser (MediaPipe Hand Landmarker from
+// /vendor, the model file comes from /api/hands/model). Gestures become ordinary pointer and wheel
+// events, so everything a mouse can do works by hand and no other part of the HUD needs to know
+// about hands.
+//
+// The picture stays in this page until Jarvis is asked about something in front of the camera.
+// Then look() hands over the frame of that moment and a strip of the last seconds (one small frame
+// a second is kept in memory for it), and the window shows that he is looking.
 //
 //   const hands = createHands({ onState, isHot })
 //   hands.toggle()                       camera window + tracking on and off
+//   await hands.look()                   { now, strip, width, height, frames, seconds, started }
 //   onState({ state, hands })            'off' | 'loading' | 'on' | 'blocked' | 'error'
 //   isHot(x, y)                          is there something to click in the 3D world at this point
 
@@ -22,6 +28,18 @@ const VISION = `${LIB}/vision_bundle.mjs`
 const WASM = `${LIB}/wasm`
 const MODEL = '/api/hands/model'
 const STORE = 'jarvis.hands.cam'
+
+/** The strip of the last seconds: this many frames, one every STRIP_EVERY ms, each STRIP_W wide. */
+const STRIP_FRAMES = 8
+const STRIP_EVERY = 1000
+const STRIP_W = 320
+/** A frame older than this is not "the last seconds" any more (a busy page can skip a few). */
+const STRIP_MAX_AGE = 12_000
+/** The widest picture handed over in a look. */
+const LOOK_W = 1280
+/** A camera that has just been switched on needs this long to set its exposure. */
+const WARM_MS = 1400
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 /** Joints of one hand that are joined by a line in the camera window. */
 const BONES = [
@@ -87,15 +105,16 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
   const root = document.createElement('div')
   root.className = 'hcam'
   root.hidden = true
-  root.innerHTML = `<div class="hcam-bar"><b>Kamera</b><span class="hcam-s"></span><button type="button" class="hcam-x" aria-label="Vypnúť ovládanie rukami">×</button></div>
-    <div class="hcam-view"><video playsinline muted></video><canvas></canvas><i class="hcam-k k1"></i><i class="hcam-k k2"></i><i class="hcam-k k3"></i><i class="hcam-k k4"></i><div class="hcam-wait"></div></div>
-    <div class="hcam-hint"><span>štipni</span> klik · <span>štipni a ťahaj</span> otáčanie · <span>obe ruky</span> priblíženie</div>`
+  root.innerHTML = `<div class="hcam-bar"><b>Kamera</b><span class="hcam-s"></span><button type="button" class="hcam-x" aria-label="Vypnúť kameru">×</button></div>
+    <div class="hcam-view"><video playsinline muted></video><canvas></canvas><i class="hcam-scan"></i><i class="hcam-k k1"></i><i class="hcam-k k2"></i><i class="hcam-k k3"></i><i class="hcam-k k4"></i><div class="hcam-wait"></div></div>
+    <div class="hcam-hint"><span>spýtaj sa</span> čo vidím · <span>štipni</span> klik · <span>ťahaj</span> otáčanie · <span>dve ruky</span> zoom</div>`
   const layer = document.createElement('div')
   layer.className = 'hc-layer'
   layer.innerHTML = `<svg class="hc-link" aria-hidden="true"><line/></svg><div class="hc hc-a" hidden>${CURSOR_SVG}</div><div class="hc hc-b" hidden>${CURSOR_SVG}</div>`
   document.body.append(root, layer)
   const el = {
     video: root.querySelector('video'),
+    view: root.querySelector('.hcam-view'),
     canvas: root.querySelector('canvas'),
     status: root.querySelector('.hcam-s'),
     wait: root.querySelector('.hcam-wait'),
@@ -117,12 +136,27 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
   let zoom = null
   let wait = false
   let hot = null
+  /** The hand model: loaded once, the camera itself never waits for it. */
+  let loading = null
+  /** When the picture of this run came alive (performance.now()), 0 while the camera is off. */
+  let liveAt = 0
+  /** The last seconds as small frames, the oldest first: { c: canvas, t }. */
+  let ring = []
+  let ringTimer = 0
+  let looking = 0
+  /** What the bar says while nobody is looking: the state of the hands. */
+  let idleText = ''
+
+  function say(text) {
+    idleText = text
+    if (!looking) el.status.textContent = text
+  }
 
   function setState(next, text = '') {
     state = next
     root.classList.toggle('is-on', next === 'on')
     document.body.classList.toggle('hands-on', next === 'on' || next === 'loading')
-    el.wait.textContent = next === 'loading' ? text || 'Pripravujem sledovanie rúk' : next === 'blocked' || next === 'error' ? text : ''
+    el.wait.textContent = next === 'loading' ? text || 'Zapínam kameru' : next === 'blocked' || next === 'error' ? text : ''
     el.wait.hidden = !el.wait.textContent
     onState({ state, hands: tracks.length, text })
   }
@@ -267,7 +301,7 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
     drawCursors()
     if (state === 'on') {
       const n = tracks.length
-      el.status.textContent = n === 0 ? 'ukáž ruku' : zoom ? 'priblíženie' : press?.dragging ? 'ťaháš' : n === 2 ? 'dve ruky' : 'ruka'
+      say(n === 0 ? 'zapnutá' : zoom ? 'priblíženie' : press?.dragging ? 'ťaháš' : n === 2 ? 'dve ruky' : 'ruka')
     }
   }
 
@@ -405,7 +439,7 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
   // ── the loop ──
   function tick() {
     raf = requestAnimationFrame(tick)
-    if (state !== 'on' || document.hidden) return
+    if (state !== 'on' || !landmarker || document.hidden) return
     const v = el.video
     if (v.readyState < 2 || v.currentTime === lastVideoTime) return
     lastVideoTime = v.currentTime
@@ -439,6 +473,92 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
     }
   }
 
+  // ── the last seconds: one small frame a second, kept only in memory ──
+  function keepFrame() {
+    const v = el.video
+    if (state !== 'on' || v.readyState < 2 || !v.videoWidth) return
+    const slot = ring.length >= STRIP_FRAMES ? ring.shift() : { c: document.createElement('canvas'), t: 0 }
+    slot.c.width = STRIP_W
+    slot.c.height = Math.round((STRIP_W * v.videoHeight) / v.videoWidth)
+    // Not mirrored: Jarvis gets the picture as the camera sees it, so writing stays readable.
+    slot.c.getContext('2d').drawImage(v, 0, 0, slot.c.width, slot.c.height)
+    slot.t = performance.now()
+    ring.push(slot)
+  }
+
+  /** The kept frames side by side, the oldest first, each marked with how long ago it was. */
+  function stripSheet(frames, at) {
+    const cols = Math.min(4, frames.length)
+    const rows = Math.ceil(frames.length / cols)
+    const tw = frames[0].c.width
+    const th = frames[0].c.height
+    const sheet = document.createElement('canvas')
+    sheet.width = cols * tw
+    sheet.height = rows * th
+    const c = sheet.getContext('2d')
+    c.fillStyle = '#000'
+    c.fillRect(0, 0, sheet.width, sheet.height)
+    c.font = '600 15px system-ui, sans-serif'
+    c.textBaseline = 'middle'
+    frames.forEach((f, i) => {
+      const x = (i % cols) * tw
+      const y = Math.floor(i / cols) * th
+      c.drawImage(f.c, x, y)
+      const label = `-${Math.max(1, Math.round((at - f.t) / 1000))} s`
+      c.fillStyle = 'rgba(0, 0, 0, 0.7)'
+      c.fillRect(x + 6, y + th - 28, c.measureText(label).width + 14, 22)
+      c.fillStyle = '#fff'
+      c.fillText(label, x + 13, y + th - 16)
+    })
+    return sheet.toDataURL('image/jpeg', 0.72)
+  }
+
+  /**
+   * One look for Jarvis: the frame of this moment and the strip of the last seconds. Switches the
+   * camera on when it is off. Throws with a sentence for the user when there is no picture.
+   */
+  async function look() {
+    const started = state !== 'on' && state !== 'loading'
+    if (state !== 'on') await start()
+    for (let i = 0; state === 'loading' && i < 150; i++) await sleep(100)
+    if (state !== 'on') throw new Error(el.wait.textContent || 'Kamera sa nezapla.')
+    const v = el.video
+    for (let i = 0; (v.readyState < 2 || !v.videoWidth) && i < 80; i++) await sleep(100)
+    if (v.readyState < 2 || !v.videoWidth) throw new Error('Kamera nedáva obraz.')
+    looking++
+    root.classList.add('is-look')
+    el.status.textContent = 'Jarvis sa pozerá'
+    try {
+      const age = performance.now() - liveAt
+      if (age < WARM_MS) await sleep(WARM_MS - age)
+      if (state !== 'on') throw new Error('Kamera sa medzitým vypla.')
+      const at = performance.now()
+      const scale = Math.min(1, LOOK_W / v.videoWidth)
+      const shot = document.createElement('canvas')
+      shot.width = Math.round(v.videoWidth * scale)
+      shot.height = Math.round(v.videoHeight * scale)
+      shot.getContext('2d').drawImage(v, 0, 0, shot.width, shot.height)
+      const recent = ring.filter((f) => at - f.t <= STRIP_MAX_AGE)
+      const strip = recent.length >= 3 ? stripSheet(recent, at) : null
+      return {
+        now: shot.toDataURL('image/jpeg', 0.86),
+        strip,
+        width: shot.width,
+        height: shot.height,
+        frames: strip ? recent.length : 0,
+        seconds: strip ? Math.max(1, Math.round((at - recent[0].t) / 1000)) : 0,
+        started,
+      }
+    } finally {
+      // The window keeps showing the look a moment longer than the picture takes: it has to be seen.
+      setTimeout(() => {
+        if (--looking > 0) return
+        root.classList.remove('is-look')
+        el.status.textContent = state === 'on' ? idleText : ''
+      }, 1700)
+    }
+  }
+
   async function start() {
     if (state === 'on' || state === 'loading') return
     const mine = ++gen
@@ -451,32 +571,55 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
         el.video.loop = true
       } else {
         if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('Toto okno nevie použiť kameru.'), { name: 'NotSupportedError' })
-        stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }, audio: false })
+        stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false })
         if (mine !== gen) return stream.getTracks().forEach((t) => t.stop())
         el.video.srcObject = stream
       }
       await el.video.play().catch(() => {})
-      setState('loading', 'Pripravujem sledovanie rúk')
-      landmarker ??= await loadModel()
-      if (mine !== gen) return
-      lastVideoTime = -1
-      setState('on')
-      el.status.textContent = 'ukáž ruku'
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(tick)
     } catch (err) {
       if (mine !== gen) return
       const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError'
       const none = err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError'
       halt()
-      setState(denied ? 'blocked' : 'error', denied ? 'Kamera je zamietnutá. Povoľ ju pre Jarvisa v nastaveniach systému a skús to znova.' : none ? 'Nenašiel som žiadnu kameru.' : `Sledovanie rúk sa nespustilo. ${err?.message ?? ''}`.trim())
+      setState(denied ? 'blocked' : 'error', denied ? 'Kamera je zamietnutá. Povoľ ju pre Jarvisa v nastaveniach systému a skús to znova.' : none ? 'Nenašiel som žiadnu kameru.' : `Kamera sa nespustila. ${err?.message ?? ''}`.trim())
       el.status.textContent = ''
+      return
     }
+    if (mine !== gen) return
+    // The window takes the shape of the picture, whatever the camera gives.
+    if (el.video.videoWidth) el.view.style.aspectRatio = `${el.video.videoWidth} / ${el.video.videoHeight}`
+    place(root.offsetLeft, root.offsetTop)
+    liveAt = performance.now()
+    ring = []
+    clearInterval(ringTimer)
+    ringTimer = setInterval(keepFrame, STRIP_EVERY)
+    lastVideoTime = -1
+    setState('on')
+    say(landmarker ? 'zapnutá' : 'pripravujem ruky')
+    cancelAnimationFrame(raf)
+    raf = requestAnimationFrame(tick)
+    if (landmarker) return
+    // The hands follow as soon as their model is here. Without it the camera still works for Jarvis.
+    try {
+      loading ??= loadModel()
+      landmarker = await loading
+    } catch (err) {
+      loading = null
+      console.warn('[hands]', err)
+      if (mine === gen) say('bez ovládania rukami')
+      return
+    }
+    if (mine !== gen) return
+    lastVideoTime = -1
+    say('zapnutá')
   }
 
   /** Lets the camera go and takes every trace of the hands off the screen. The window stays if there is something to say. */
   function halt() {
     cancelAnimationFrame(raf)
+    clearInterval(ringTimer)
+    ring = []
+    liveAt = 0
     stream?.getTracks().forEach((t) => t.stop())
     stream = null
     el.video.pause()
@@ -495,6 +638,9 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
     gen++
     halt()
     root.hidden = true
+    root.classList.remove('is-look')
+    idleText = ''
+    el.status.textContent = ''
     setState('off')
   }
 
@@ -506,6 +652,7 @@ export function createHands({ onState = () => {}, isHot = () => false } = {}) {
     toggle: () => (state === 'on' || state === 'loading' ? stop() : start()),
     isOn: () => state === 'on',
     state: () => state,
+    look,
     /** For checks without a camera: hands as landmark lists, as if the model had just seen them. */
     feed: (hands, aspect, now) => update(hands, aspect, now),
     tracks: () => tracks.map(({ sx, sy, pinch, ratio }) => ({ sx, sy, pinch, ratio })),

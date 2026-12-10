@@ -57,6 +57,9 @@ export function createApi({ token = null } = {}) {
     alarm: () => get('/api/alarm'),
     /** The button on the ringing alarm: stop the sound, the brief starts at once. */
     alarmStop: (id) => post('/api/alarm/stop', { id }),
+    /** The camera (server/camera.mjs): is it on in this window, and the pictures of one look of Jarvis. */
+    cameraState: (on) => post('/api/camera/state', { on }),
+    cameraShot: (body) => post('/api/camera/shot', body),
     /** A button under "not signed in": Jarvis opens the login window himself (server/terminal.mjs). */
     openTerminal: (action) => post('/api/terminal', { action }),
     /** One task of the Úlohy board: { action: 'delete' | 'edit' | 'done' | 'restore', ref, text, due, undo }. */

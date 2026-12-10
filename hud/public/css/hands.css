@@ -1,4 +1,4 @@
-/* Hand control: the camera window, the hand cursor and the big way out of a portal. */
+/* The camera: its window, the look of Jarvis through it, the hand cursor and the big way out of a portal. */
 
 /* ── the camera window ─────────────────────────────────────────────────── */
 
@@ -7,7 +7,7 @@
   left: 1.75rem;
   top: 40vh;
   z-index: 70;
-  width: 17rem;
+  width: min(24rem, calc(100vw - 1rem));
   padding: 0.5rem;
   border-radius: 1rem;
   background: rgba(6, 14, 18, 0.72);
@@ -40,8 +40,8 @@
 }
 .hcam-x:hover, .hcam-x.hand-hot { background: rgba(255, 90, 78, 0.22); color: #fff; }
 
-.hcam-view { position: relative; aspect-ratio: 4 / 3; border-radius: 0.6rem; overflow: hidden; background: #03080b; }
-.hcam-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); filter: saturate(0.5) contrast(1.08) brightness(0.86); }
+.hcam-view { position: relative; aspect-ratio: 16 / 9; border-radius: 0.6rem; overflow: hidden; background: #03080b; }
+.hcam-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); filter: saturate(0.5) contrast(1.08) brightness(0.86); transition: filter 0.35s ease; }
 .hcam-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* A cold wash and scan lines: the picture belongs to the HUD, not to a video call. */
 .hcam-view::after {
@@ -52,11 +52,19 @@
   mix-blend-mode: screen;
   pointer-events: none;
 }
-.hcam-k { position: absolute; width: 0.85rem; height: 0.85rem; border: 0 solid rgba(127, 243, 255, 0.85); z-index: 2; }
+.hcam-k { position: absolute; width: 0.85rem; height: 0.85rem; border: 0 solid rgba(127, 243, 255, 0.85); z-index: 2; transition: width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), height 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.3s ease; }
 .hcam-k.k1 { left: 0.4rem; top: 0.4rem; border-width: 1.5px 0 0 1.5px; }
 .hcam-k.k2 { right: 0.4rem; top: 0.4rem; border-width: 1.5px 1.5px 0 0; }
 .hcam-k.k3 { right: 0.4rem; bottom: 0.4rem; border-width: 0 1.5px 1.5px 0; }
 .hcam-k.k4 { left: 0.4rem; bottom: 0.4rem; border-width: 0 0 1.5px 1.5px; }
+/* Jarvis is looking: the picture comes to full colour, the corners open and a line reads it top to bottom. */
+.hcam.is-look { box-shadow: inset 0 0 0 1px rgba(127, 243, 255, 0.7), 0 1.2rem 3rem rgba(0, 0, 0, 0.55), 0 0 3.2rem rgba(95, 230, 255, 0.3); }
+.hcam.is-look .hcam-s { color: #fff; }
+.hcam.is-look .hcam-view video { filter: saturate(1) contrast(1.04) brightness(1); }
+.hcam.is-look .hcam-k { width: 1.7rem; height: 1.7rem; border-color: #fff; }
+.hcam-scan { position: absolute; left: 0; right: 0; top: 0; height: 34%; z-index: 2; opacity: 0; pointer-events: none; background: linear-gradient(to bottom, rgba(127, 243, 255, 0), rgba(127, 243, 255, 0.16) 80%, rgba(234, 251, 255, 0.95) 100%); transform: translateY(-100%); }
+.hcam.is-look .hcam-scan { opacity: 1; animation: hcam-scan 0.85s cubic-bezier(0.45, 0, 0.55, 1) 2 alternate both; }
+@keyframes hcam-scan { from { transform: translateY(-100%); } to { transform: translateY(195%); } }
 .hcam-wait {
   position: absolute;
   inset: 0;
@@ -170,4 +178,5 @@ body.hands-on .leave kbd { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .hc-spin, .hc-link line, .chip-hands.is-on .ic { animation: none; }
   .hcam { animation: none; }
+  .hcam.is-look .hcam-scan { animation: none; opacity: 0; }
 }

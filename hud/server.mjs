@@ -38,11 +38,12 @@ import { attachMic, micStats, micStatus, micWorkerState, onVoice, setMicWake, st
 import { currentSnapshot, filmNameList, forFilm, memoryStatus, refreshSnapshot, startSnapshots } from './server/snapshot.mjs'
 import { openStream, send, sendHud, setGreeting, clientCount, desktopCount, roleCounts, setOnRolesChange } from './server/sse.mjs'
 import { saveState, setPersist, state } from './server/state.mjs'
-import { pruneTtsCache, stopTts, ttsFileExists, ttsInfo, warmCommonPhrases } from './server/tts.mjs'
+import { pruneTtsCache, stopTts, ttsFileExists, ttsInfo, warmCommonPhrases, warmTts } from './server/tts.mjs'
 import { BRAIN_DIR, DATA_DIR, REPO, clean, errMsg, isLoopback, log, readJson, readRaw, sendJson, slug, winSys, writeFileAtomic } from './server/util.mjs'
 import { STT_ENGINE, sttLocal, sttState, stopStt, transcribeAudio, transcribeFile, warmStt } from './server/stt.mjs'
 import { getWeather } from './server/weather.mjs'
 import { routeHands } from './server/hands.mjs'
+import { brainCamera, cameraContextNote, routeCameraPost } from './server/camera.mjs'
 import { routeInner } from './server/inner.mjs'
 import { lifeStatus, startLife } from './server/life.mjs'
 import { systemNotify } from './server/notify.mjs'
@@ -64,6 +65,7 @@ import { kickWatches } from './server/watches.mjs'
 import { brainRecord, initRecordings, noteTalk, routeRecordGet, routeRecordPost } from './server/record.mjs'
 import { brainLogin, loginStep, stopLogins } from './server/login.mjs'
 import { openTerminal } from './server/terminal.mjs'
+import { watchLogin } from './server/login-watch.mjs'
 
 const ROOT = import.meta.dirname
 const PORT = Number(process.env.PORT ?? process.env.HUD_PORT ?? 4545)
@@ -307,13 +309,22 @@ async function serveFile(req, res, file, { cache, immutable = false }) {
     }
     res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${info.size}`, 'content-length': end - start + 1 })
     if (req.method === 'HEAD') return res.end(), true
-    createReadStream(file, { start, end }).pipe(res)
+    pipeFile(createReadStream(file, { start, end }), res)
     return true
   }
   res.writeHead(200, { ...headers, 'content-length': info.size })
   if (req.method === 'HEAD') return res.end(), true
-  createReadStream(file).pipe(res)
+  pipeFile(createReadStream(file), res)
   return true
+}
+
+/** A file that cannot be read (deleted meanwhile, locked by another program) ends this one response, never the server. */
+function pipeFile(stream, res) {
+  stream.on('error', (err) => {
+    log('server', `súbor sa nedal prečítať: ${errMsg(err)}`)
+    res.destroy()
+  })
+  stream.pipe(res)
 }
 
 // ── brain, voice, status ──────────────────────────────────────────────────
@@ -390,7 +401,6 @@ startTelemetry({
 
 /** The agent Jarvis runs on: Claude Code, Codex or Antigravity (server/provider.mjs). */
 const AI = aiProvider()
-const CLAUDE = AI.bin()
 const brainOpts = { hudUrl: `http://127.0.0.1:${PORT}`, token: BRAIN_TOKEN, onStatus: statusChanged, warmup: PRIMARY }
 const brain = MOCK_ALL ? null : AI.id === 'codex' ? new CodexBrain(brainOpts) : AI.id === 'antigravity' ? new AntigravityBrain(brainOpts) : new Brain(brainOpts)
 
@@ -437,7 +447,7 @@ function statusBody() {
 
 const snapshotFor = () => currentSnapshot({ film: state.film })
 
-initChat({ brain, getSnapshot: () => snapshotFor() ?? {}, getNames: filmNameList, getExtraContext: () => [jobsContextNote(), setupContextNote(), suggestContextNote()].filter(Boolean).join('\n'), mockAll: MOCK_ALL })
+initChat({ brain, getSnapshot: () => snapshotFor() ?? {}, getNames: filmNameList, getExtraContext: () => [jobsContextNote(), setupContextNote(), suggestContextNote(), cameraContextNote()].filter(Boolean).join('\n'), mockAll: MOCK_ALL })
 setGreeting(() => {
   // An open HUD means push-to-talk should be ready (a cold local Whisper takes a while).
   if (PRIMARY) warmStt()
@@ -540,6 +550,21 @@ function refreshPersona(why = 'zmena profilu v pamäti') {
   brain.restart(why, { warmup: false }).catch((err) => log('brain', errMsg(err)))
 }
 setInterval(() => refreshPersona(), 20_000).unref()
+
+/** The login window did its job: a fresh brain reads the new login, the old error leaves the screen, one sentence says so. */
+async function signedIn() {
+  await brain.restart('po prihlásení', { warmup: true })
+  statusChanged()
+  const text = effectiveLang() === 'cs' ? 'Přihlášení proběhlo. Můžeme pokračovat.' : 'Prihlásenie prebehlo. Môžeme pokračovať.'
+  sendHud({ type: 'done', text, icon: 'check', say: null, heard: null, node: null, source: 'jarvis' })
+  if (clientCount() > 0 && !state.film) {
+    try {
+      sayText(text)
+    } catch (err) {
+      log('login', errMsg(err))
+    }
+  }
+}
 
 // ── events ────────────────────────────────────────────────────────────────
 
@@ -663,7 +688,7 @@ async function setupBody() {
     ok: true,
     configured: cfg.configured,
     name: cfg.name || null,
-    claude: Boolean(CLAUDE),
+    claude: Boolean(AI.bin()),
     ai: AI.id,
     setup: getSetup(),
     brain: MOCK_ALL ? 'mock' : brain.status().state,
@@ -765,6 +790,8 @@ async function routePost(req, res, path) {
     }
     // The brain's `settings` tool: the same change POST /api/settings makes (server/settings.mjs).
     if (body.action === 'settings') return sendJson(res, 200, await brainSettings(body))
+    // camera_look and camera: one look through the camera of the window, or the camera on and off (server/camera.mjs).
+    if (body.action === 'camera') return sendJson(res, 200, { ok: true, look: await brainCamera(body) })
     // show_media: photos, videos and audio as floating cards on the screen and thumbnails in the chat.
     if (body.action === 'media') {
       const r = showMedia(body)
@@ -784,7 +811,10 @@ async function routePost(req, res, path) {
       return sendJson(res, r.ok ? 200 : 400, r)
     }
     if (path === '/api/terminal') {
-      const r = await openTerminal(String(body.action ?? ''))
+      const action = String(body.action ?? '')
+      const r = await openTerminal(action)
+      // The brain's own login: once it goes through in that window, Jarvis starts afresh and says so.
+      if (r.ok && brain && action === `${AI.id}_login`) watchLogin(action, { onSignedIn: signedIn })
       return sendJson(res, r.ok ? 200 : 400, r.ok ? { ok: true, say: r.say } : { ok: false, error: r.error })
     }
     const r = await loginStep(body)
@@ -798,6 +828,8 @@ async function routePost(req, res, path) {
   if (await routeImportPost(req, res, new URL(req.url ?? '/', 'http://hud.local'), { local: isLocal(req), film: state.film })) return
   // The video theater: open a link, seek, play and pause (server/video.mjs).
   if (await routeVideoPost(req, res, path)) return
+  // The camera: the page says whether it is on and answers a look with pictures (server/camera.mjs).
+  if (await routeCameraPost(req, res, path)) return
   const body = await readJson(req, 32_000)
   if (path === '/api/settings') return sendJson(res, 200, await applySettings(body))
   if (path === '/api/settings/preview') return sendJson(res, 200, await previewVoice(body))
@@ -1332,6 +1364,10 @@ function shutdown(signal) {
   setTimeout(() => process.exit(0), 300).unref()
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'))
+// One unexpected error in one request (a closed pipe, a broken file) is written to the log and the server goes on:
+// a voice assistant that dies on it is worse than one that skips one answer.
+process.on('uncaughtException', (err) => log('server', `nečakaná chyba: ${errMsg(err)}\n${err?.stack ?? ''}`))
+process.on('unhandledRejection', (err) => log('server', `nečakaná chyba (promise): ${errMsg(err)}`))
 process.on('SIGINT', () => shutdown('SIGINT'))
 
 server.listen(PORT, HOST, async () => {
@@ -1346,14 +1382,17 @@ server.listen(PORT, HOST, async () => {
   if (!['127.0.0.1', 'localhost', '::1'].includes(HOST)) console.log('  POZOR: Jarvis je otvorený do siete (HUD_HOST). Kto pozná token z data/brain/token, ovláda tento počítač, a po bežnej sieti ide token nešifrovane. Otvor ho radšej len cez šifrovaný tunel (napríklad tailscale serve).\n')
   lockDown()
   for (const u of urls) console.log(`  ${u}`)
-  console.log(`\n  mozog: ${MOCK_ALL ? 'MOCK (JARVIS_MOCK=1)' : CLAUDE ? `${AI.name} (${AI.id !== 'claude' ? brain.status().model : `${MODEL}, effort ${EFFORT}`})` : `${AI.product} CLI sa nenašiel`} · hlas: ${ttsInfo().provider} · reč: ${STT_ENGINE}`)
+  console.log(`\n  mozog: ${MOCK_ALL ? 'MOCK (JARVIS_MOCK=1)' : AI.bin() ? `${AI.name} (${AI.id !== 'claude' ? brain.status().model : `${MODEL}, effort ${EFFORT}`})` : `${AI.product} CLI sa nenašiel`} · hlas: ${ttsInfo().provider} · reč: ${STT_ENGINE}`)
   console.log(`  pamäť: ${MEMORY_DIR}${cfg.configured ? '' : '\n  nastavenie ešte neprebehlo: Jarvis ťa ním prevedie na ploche'}\n`)
   await startSnapshots(() => state.film).catch((err) => log('snapshot', errMsg(err)))
   if (PRIMARY) {
+    // The voice helper starts with the server, not with the first answer: on Windows its first start
+    // takes seconds, and the very first reply came out as text only, its sound after the turn ended.
+    warmTts()
     pruneTtsCache()
       .then(() => warmCommonPhrases())
       .catch(() => {})
-    if (brain && CLAUDE && process.env.JARVIS_BRAIN_AUTOSTART !== '0') brain.start('štart servera').catch((err) => log('brain', errMsg(err)))
+    if (brain && AI.bin() && process.env.JARVIS_BRAIN_AUTOSTART !== '0') brain.start('štart servera').catch((err) => log('brain', errMsg(err)))
     if (state.wake) setMicWake(true)
     // A new version on GitHub: say it once and wait for the user's yes (the update itself is docs/AKTUALIZACIE.md).
     startUpdateWatch({

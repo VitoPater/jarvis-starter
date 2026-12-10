@@ -3,7 +3,7 @@
  *
  *   edge        Microsoft Edge neural voices, persistent Python worker started through uv. Free,
  *               works on macOS and Windows. The voice comes from the settings (server/voices.mjs)
- *               and is read again for every sentence, so a change applies without a restart.
+ *               and is read again for every reply, so a change applies without a restart.
  *   elevenlabs  only with JARVIS_TTS=elevenlabs and ELEVENLABS_API_KEY in .env
  *   say         macOS `say`, offline fallback
  *   browser     no audio file: the page speaks the sentence with the browser's own voice
@@ -11,6 +11,10 @@
  *
  * Files: data/tts/<sha1>.mp3 (say: .m4a). The hash covers provider, voice, rate, pitch and text, so
  * every voice has its own clips and content never changes for a hash (the browser may cache it).
+ *
+ * One reply, one voice: the provider and the voice are chosen once, at the first sentence of a reply
+ * (replyVoice), and every sentence of it is made with them. A sentence the voice cannot make even on
+ * a second try moves the whole rest of the reply to the next provider, never one sentence alone.
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -240,12 +244,15 @@ class EdgeWorker {
       proc.on('exit', (code) => {
         clearTimeout(timer)
         reject(new Error(`Edge worker skončil (${code})`))
-        for (const job of this.waiting.values()) job.reject(new Error('Edge worker skončil'))
+        for (const job of this.waiting.values()) job.reject(Object.assign(new Error('Edge worker skončil'), { retry: true }))
         this.waiting.clear()
         this.proc = null
         this.ready = null
       })
       proc.on('error', (err) => reject(err))
+      // The worker can die between two sentences: writing to its closed stdin (EPIPE) must not take the server down,
+      // the exit handler above already fails the waiting sentences and the next one starts a fresh worker.
+      proc.stdin.on('error', (err) => log('tts', `edge stdin: ${err.message}`))
     })
     this.ready.catch(() => {})
     return this.ready
@@ -257,14 +264,18 @@ class EdgeWorker {
       .catch(() => {})
   }
 
-  async synth(text, out, voice) {
+  /**
+   * Jedna veta do súboru `out`. Chyba s `retry: true` (nestihol to, worker spadol) stojí za druhý
+   * pokus; chybu, ktorú vrátil worker sám, už skúšal znova na novom spojení.
+   */
+  async synth(text, out, voice, timeoutMs = 20_000) {
     await this.start()
     const id = `e${++this.seq}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id)
-        reject(new Error('Edge TTS neodpovedal do 20 s'))
-      }, 20_000)
+        reject(Object.assign(new Error(`Edge TTS neodpovedal do ${Math.round(timeoutMs / 1000)} s`), { retry: true }))
+      }, timeoutMs)
       this.waiting.set(id, {
         resolve: (v) => (clearTimeout(timer), resolve(v)),
         reject: (e) => (clearTimeout(timer), reject(e)),
@@ -313,12 +324,12 @@ async function synthEleven(text, out) {
   return { ms: Date.now() - t0, bytes: buf.length, durMs: Math.round((buf.length * 8) / 128) }
 }
 
-function synthSay(text, out) {
+function synthSay(text, out, voice = sayVoice()) {
   if (!IS_MAC) return Promise.reject(new Error('say je len na macOS'))
   const t0 = Date.now()
   return new Promise((resolve, reject) => {
     const tmp = `${out}.part.m4a`
-    const child = spawn('/usr/bin/say', ['-v', sayVoice(), '-r', '200', '-o', tmp, '--file-format=m4af', '--data-format=aac', '--', text], { stdio: 'ignore' })
+    const child = spawn('/usr/bin/say', ['-v', voice, '-r', '200', '-o', tmp, '--file-format=m4af', '--data-format=aac', '--', text], { stdio: 'ignore' })
     child.on('error', reject)
     child.on('exit', async (code) => {
       if (code !== 0) return reject(new Error(`say skončil ${code}`))
@@ -347,7 +358,7 @@ export const edgeAvailable = () => WANT !== 'off' && edgeUsable()
 
 const keyOf = (provider, voice, edge, text) => createHash('sha1').update(`${provider}|${voice}|${edge.rate}|${edge.pitch}|${text}`).digest('hex')
 
-/** Poradie poskytovateľov pre jednu vetu. ElevenLabs len na výslovné želanie. */
+/** Poradie poskytovateľov pre jednu odpoveď. ElevenLabs len na výslovné želanie. */
 function chain() {
   if (WANT === 'off') return []
   const list = []
@@ -359,46 +370,83 @@ function chain() {
 }
 
 /**
- * Syntetizuje vetu (z cache, ak je). Vráti { url, file, provider, ms, durMs, cached }.
- * `voice` ({ id, rate?, pitch? }) asks for one Edge voice instead of the current one (a preview in
- * the settings): then only Edge is tried, another provider would answer with a different voice.
+ * Hlas jednej odpovede: { chain, edge, say }. Vyberá sa raz, pri jej prvej vete, a platí pre všetky jej vety.
+ * Keby sa čítal pri každej vete, zmena nastavení alebo výpadok Edge by zmenil hlas uprostred odpovede.
  */
-export async function synthesize(text, { voice: asked = null } = {}) {
-  await mkdir(TTS_DIR, { recursive: true })
+export const replyVoice = () => ({ chain: chain(), edge: edgeVoice(), say: sayVoice() })
+
+/** Čakanie na Edge pri prvom a druhom pokuse. Druhý ide len po timeoute alebo páde workera. */
+const EDGE_TRIES_MS = [20_000, 15_000]
+
+async function synthEdge(text, file, voice) {
   let lastErr = null
-  const current = edgeVoice()
-  const edgeNow = asked ? { id: asked.id, rate: asked.rate ?? current.rate, pitch: asked.pitch ?? current.pitch } : current
-  for (const provider of asked ? ['edge'] : chain()) {
-    // No file: the page reads the sentence itself with speechSynthesis.
-    if (provider === 'browser') return { url: null, file: null, provider, ms: 0, durMs: Math.round(text.length * 70), cached: false, speak: true }
-    const voice = provider === 'edge' ? edgeNow.id : provider === 'say' ? sayVoice() : elevenConfig().voice
-    const ext = provider === 'say' ? 'm4a' : 'mp3'
-    const hash = keyOf(provider, voice, edgeNow, text)
-    const file = join(TTS_DIR, `${hash}.${ext}`)
-    const url = `/tts/${hash}.${ext}`
+  for (const wait of EDGE_TRIES_MS) {
     try {
-      const info = await stat(file)
-      return { url, file, provider, ms: 0, durMs: ext === 'mp3' && provider === 'edge' ? mp3DurMs(info.size) : Math.round(text.length * 62), cached: true }
-    } catch {
-      // nie je v cache
-    }
-    try {
-      const t0 = Date.now()
-      if (provider === 'edge') {
-        const r = await edge.synth(text, file, edgeNow)
-        edge.failures = 0
-        return { url, file, provider, ms: Date.now() - t0, firstMs: r.first_ms, durMs: mp3DurMs(r.bytes), cached: false }
-      }
-      if (provider === 'elevenlabs') return { url, file, provider, cached: false, ...(await synthEleven(text, file)) }
-      return { url, file, provider, cached: false, ...(await synthSay(text, file)) }
+      const r = await edge.synth(text, file, voice, wait)
+      edge.failures = 0
+      return r
     } catch (err) {
       lastErr = err
-      log('tts', `${provider} zlyhal: ${errMsg(err)}`)
-      if (provider === 'edge' && ++edge.failures >= 3) {
-        // Edge dlhšie nejde (sieť): na 2 minúty rovno say, nech každá veta nečaká na timeout.
-        edge.disabledUntil = Date.now() + 120_000
-        edge.failures = 0
-      }
+      if (!err?.retry) break
+      log('tts', `edge: ${errMsg(err)}, skúšam znova`)
+    }
+  }
+  if (++edge.failures >= 3) {
+    // Edge dlhšie nejde (sieť): na 2 minúty rovno ďalší poskytovateľ, nech každá odpoveď nečaká na timeout.
+    edge.disabledUntil = Date.now() + 120_000
+    edge.failures = 0
+  }
+  throw lastErr
+}
+
+/**
+ * Jedna veta jedným poskytovateľom (z cache, ak je). Vráti { url, file, provider, ms, durMs, cached }.
+ * Keď to ten poskytovateľ nevie, hodí chybu: ďalšieho poskytovateľa vyberá volajúci.
+ */
+async function clipWith(text, provider, edgeNow, sayNow = sayVoice()) {
+  // No file: the page reads the sentence itself with speechSynthesis.
+  if (provider === 'browser') return { url: null, file: null, provider, ms: 0, durMs: Math.round(text.length * 70), cached: false, speak: true }
+  await mkdir(TTS_DIR, { recursive: true })
+  const voice = provider === 'edge' ? edgeNow.id : provider === 'say' ? sayNow : elevenConfig().voice
+  const ext = provider === 'say' ? 'm4a' : 'mp3'
+  const hash = keyOf(provider, voice, edgeNow, text)
+  const file = join(TTS_DIR, `${hash}.${ext}`)
+  const url = `/tts/${hash}.${ext}`
+  try {
+    const info = await stat(file)
+    return { url, file, provider, ms: 0, durMs: ext === 'mp3' && provider === 'edge' ? mp3DurMs(info.size) : Math.round(text.length * 62), cached: true }
+  } catch {
+    // nie je v cache
+  }
+  try {
+    const t0 = Date.now()
+    if (provider === 'edge') {
+      const r = await synthEdge(text, file, edgeNow)
+      return { url, file, provider, ms: Date.now() - t0, firstMs: r.first_ms, durMs: mp3DurMs(r.bytes), cached: false }
+    }
+    if (provider === 'elevenlabs') return { url, file, provider, cached: false, ...(await synthEleven(text, file)) }
+    return { url, file, provider, cached: false, ...(await synthSay(text, file, sayNow)) }
+  } catch (err) {
+    log('tts', `${provider} zlyhal: ${errMsg(err)}`)
+    throw err
+  }
+}
+
+/**
+ * Syntetizuje jednu samostatnú vetu (z cache, ak je). Vráti { url, file, provider, ms, durMs, cached }.
+ * `voice` ({ id, rate?, pitch? }) asks for one Edge voice instead of the current one (a preview in
+ * the settings): then only Edge is tried, another provider would answer with a different voice.
+ * Viac viet jednej odpovede ide cez speechQueue alebo synthesizeReply, nech majú jeden hlas.
+ */
+export async function synthesize(text, { voice: asked = null } = {}) {
+  const current = edgeVoice()
+  const edgeNow = asked ? { id: asked.id, rate: asked.rate ?? current.rate, pitch: asked.pitch ?? current.pitch } : current
+  let lastErr = null
+  for (const provider of asked ? ['edge'] : chain()) {
+    try {
+      return await clipWith(text, provider, edgeNow)
+    } catch (err) {
+      lastErr = err
     }
   }
   throw lastErr ?? new Error('žiadny TTS poskytovateľ')
@@ -443,15 +491,26 @@ export function stopTts() {
 }
 
 /**
- * Fronta viet jedného turnu. Syntéza beží súbežne, udalosti `tts` odchádzajú presne
- * v poradí seq. `emit(clip)` dostane { seq, url, text, last, ms, durMs }.
+ * Fronta viet jednej odpovede. Syntéza beží súbežne, udalosti `tts` odchádzajú presne v poradí seq.
+ * `emit(clip)` dostane { seq, url, file, text, last, ms, durMs, provider, speak }.
+ *
+ * Hlas (poskytovateľ aj konkrétny hlas) sa vyberie pri prvej vete a drží sa do konca odpovede. Keď
+ * veta zlyhá aj na druhý pokus, prejde na ďalšieho poskytovateľa celý zvyšok odpovede: aj vety, ktoré
+ * už boli hotové starým hlasom, no ešte neodišli, sa vyrobia znova. Hlas sa tak v jednej odpovedi
+ * zmení najviac raz, na hranici vety, a nikdy nestriedajú dva hlasy.
+ *
+ * opts.voice  hlas odpovede ({ chain, edge, say } ako z replyVoice), inak sa vyberie pri prvej vete
+ * opts.make   (text, provider, edge, say) → klip, namiesto skutočnej syntézy (testy)
  */
-export function speechQueue(emit) {
+export function speechQueue(emit, { voice = null, make = clipWith } = {}) {
+  let plan = voice
+  let tier = 0
   let nextSeq = 0
   let emitted = 0
   let ended = false
   let cancelled = false
   let closed = false
+  const jobs = []
   const results = new Map()
   const out = (clip) => {
     if (clip.last) closed = true
@@ -473,17 +532,48 @@ export function speechQueue(emit) {
     if (ended && emitted === nextSeq && !closed) out({ seq: nextSeq, url: null, text: '', last: true, durMs: 0 })
   }
 
+  /** Vyrobí vetu `seq` poskytovateľom, ktorým práve hovorí celá odpoveď. */
+  const run = (seq) => {
+    const job = jobs[seq]
+    const at = tier
+    job.tier = at
+    const provider = plan.chain[at]
+    if (!provider) {
+      results.set(seq, null)
+      return pump()
+    }
+    Promise.resolve()
+      .then(() => make(job.text, provider, plan.edge, plan.say))
+      .then(
+        (r) => {
+          if (cancelled || job.tier !== at) return
+          results.set(seq, { ...r, text: job.text })
+        },
+        (err) => {
+          if (cancelled || job.tier !== at) return
+          log('tts', `veta ${seq} (${provider}): ${errMsg(err)}`)
+          if (at < tier) return run(seq)
+          if (at + 1 >= plan.chain.length) return results.set(seq, null)
+          tier = at + 1
+          log('tts', `${provider} nejde, zvyšok odpovede hovorí ${plan.chain[tier]}`)
+          // Všetko, čo ešte neodišlo, ide novým hlasom, aj vety, ktoré už starý hlas stihol vyrobiť.
+          for (let s = emitted; s < nextSeq; s++) {
+            if (jobs[s].tier >= tier) continue
+            results.delete(s)
+            run(s)
+          }
+        },
+      )
+      .finally(pump)
+  }
+
   return {
     push(text) {
       if (cancelled || ended) return
+      plan ??= replyVoice()
       const seq = nextSeq++
-      synthesize(text)
-        .then((r) => results.set(seq, { ...r, text }))
-        .catch((err) => {
-          log('tts', `veta ${seq} bez zvuku: ${errMsg(err)}`)
-          results.set(seq, null)
-        })
-        .finally(pump)
+      jobs[seq] = { text, tier: 0 }
+      run(seq)
     },
     end() {
       if (ended) return
@@ -496,7 +586,27 @@ export function speechQueue(emit) {
     get count() {
       return nextSeq
     },
+    /** Poskytovateľ, ktorým odpoveď práve hovorí (null pred prvou vetou alebo keď je hlas vypnutý). */
+    get provider() {
+      return plan?.chain[tier] ?? null
+    },
   }
+}
+
+/**
+ * Celý text (vety) jedným hlasom, pre reproduktory počítača (speak.mjs): klipy v poradí viet, len tie,
+ * ktoré majú zvuk. Rovnaké pravidlá ako speechQueue, takže ani budík nestrieda hlasy.
+ */
+export function synthesizeReply(texts, opts = {}) {
+  return new Promise((resolve) => {
+    const clips = []
+    const q = speechQueue((clip) => {
+      if (clip.url || clip.speak) clips.push(clip)
+      if (clip.last) resolve(clips)
+    }, opts)
+    for (const text of texts) q.push(text)
+    q.end()
+  })
 }
 
 /** Upratovanie cache pri štarte: najstaršie súbory nad limit preč. */

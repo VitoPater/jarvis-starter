@@ -29,7 +29,9 @@ import { sep } from 'node:path'
 const MEMORY_EXTERNAL = !(MEMORY_DIR + sep).startsWith(REPO + sep)
 const bins = new Map()
 const bin = (name, override) => {
-  if (!bins.has(name)) bins.set(name, findBin(name, { override }))
+  // A program that is missing is looked for again next time: it may be installed while Jarvis runs
+  // (the desktop Claude app has no command line Claude, setup or the user add it afterwards).
+  if (!bins.get(name)) bins.set(name, findBin(name, { override }))
   return bins.get(name)
 }
 

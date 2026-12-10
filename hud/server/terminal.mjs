@@ -90,6 +90,15 @@ function commandLine(a, platform, find) {
   return platform === 'win32' ? `& '${String(full).replace(/'/g, "''")}'${rest}` : `${shQuote(full)}${rest}`
 }
 
+/**
+ * The first line of every window on Windows: the window brings itself to the front. Windows lets a
+ * program started in the background open its window only behind the active one, and Jarvis in his
+ * own window covers the whole screen, so the login waited out of sight. A short Alt tap lifts that
+ * lock (the usual way around it), then the console window is restored and put in front. Any failure
+ * is ignored: the window then simply stays where Windows put it.
+ */
+export const WIN_FRONT = "try { Add-Type -Namespace JarvisWin -Name Front -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow(); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport(\"user32.dll\")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e);'; $jw = [JarvisWin.Front]::GetConsoleWindow(); [JarvisWin.Front]::keybd_event(0x12, 0, 0, [System.UIntPtr]::Zero); [JarvisWin.Front]::keybd_event(0x12, 0, 2, [System.UIntPtr]::Zero); [void][JarvisWin.Front]::ShowWindow($jw, 9); [void][JarvisWin.Front]::SetForegroundWindow($jw) } catch {}"
+
 /** PowerShell's -EncodedCommand: the script as UTF-16LE in base64. */
 export const psEncode = (script) => Buffer.from(String(script), 'utf16le').toString('base64')
 
@@ -116,7 +125,7 @@ export function terminalLaunch(action, { platform = process.platform, repo = REP
   }
   if (platform === 'win32') {
     const sys32 = `${env.SystemRoot || 'C:\\Windows'}\\System32`
-    const ps = `$Host.UI.RawUI.WindowTitle = '${title.replace(/'/g, "''")}'; ${commandLine(a, platform, find)}`
+    const ps = `${WIN_FRONT}; $Host.UI.RawUI.WindowTitle = '${title.replace(/'/g, "''")}'; ${commandLine(a, platform, find)}`
     return {
       ok: true,
       action,

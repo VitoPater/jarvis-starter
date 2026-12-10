@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { effectiveLang, getConfig } from './config.mjs'
-import { speakable, stopTts, synthesize } from './tts.mjs'
+import { speakable, stopTts, synthesizeReply } from './tts.mjs'
 import { DATA_DIR, findBin, IS_MAC, IS_WIN, WIN_POWERSHELL } from './util.mjs'
 
 /** The Mac's own voice for the language Jarvis speaks now (read each time, the setting can change). */
@@ -277,14 +277,15 @@ export async function speakLocal(text, { chime = false, force = false, sound = n
       stop?.addEventListener('abort', () => (clearTimeout(t), done()), { once: true })
     })
     if (chime) onChimeEnd?.()
-    const made = await Promise.all(parts.map((p) => synthesize(p).catch(() => null))).finally(() => stopTts())
-    return { ok: true, via: `muted:${made.find(Boolean)?.provider ?? 'none'}`, rang: wanted }
+    const made = await synthesizeReply(parts).finally(() => stopTts())
+    return { ok: true, via: `muted:${made[0]?.provider ?? 'none'}`, rang: wanted }
   }
   let rang = wanted
   const volume = chime ? await raiseVolume() : null
-  // The voice is made while the chime plays. A voice service that hangs (first start, bad network)
-  // must not leave the user with silence: after 30 s the system voice takes over.
-  const making = Promise.race([Promise.all(parts.map((p) => synthesize(p))), new Promise((_, fail) => setTimeout(() => fail(new Error('timeout')), 30_000).unref())])
+  // The voice is made while the chime plays, all sentences with one voice (tts.mjs synthesizeReply).
+  // A voice service that hangs (first start, bad network) must not leave the user with silence:
+  // after 30 s the system voice takes over.
+  const making = Promise.race([synthesizeReply(parts), new Promise((_, fail) => setTimeout(() => fail(new Error('timeout')), 30_000).unref())])
   making.catch(() => {})
   try {
     if (chime) {
@@ -307,7 +308,7 @@ export async function speakLocal(text, { chime = false, force = false, sound = n
     } catch {
       made = []
     }
-    if (made.length && made.every((m) => m.file)) {
+    if (made.length === parts.length && made.every((m) => m.file)) {
       if (await playFiles(made.map((m) => ({ file: m.file, durMs: m.durMs })))) return { ok: true, via: made[0].provider, rang }
     }
     if (process.env.JARVIS_TTS === 'off' && !force) return { ok: false, via: 'none', rang }

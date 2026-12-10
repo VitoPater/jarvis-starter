@@ -37,7 +37,7 @@ const { COMMON_PHRASES, commonPhrases, speakable } = await import('../hud/server
 const { NOT_SIGNED_IN } = await import('../hud/server/brain.mjs')
 const { PROVIDERS, aiOptions, aiProvider, cleanEnv } = await import('../hud/server/provider.mjs')
 const { applySettings, settingsBody, validateSettings } = await import('../hud/server/settings.mjs')
-const { psEncode, terminalLaunch } = await import('../hud/server/terminal.mjs')
+const { psEncode, terminalLaunch, WIN_FRONT } = await import('../hud/server/terminal.mjs')
 const { agentEnv } = await import('../hud/server/util.mjs')
 const { pickBrowserVoice } = await import('../hud/public/js/browser-voice.js')
 const { TAP_NOTHING_S, TAP_PAUSE_S, createHearing, tapOver } = await import('../hud/public/js/speech-end.js')
@@ -314,7 +314,7 @@ test('the login window on Windows runs the program by its full path, in a clean 
   const find = (name) => (name === 'claude' ? "C:\\Users\\Ján O'Neil\\.local\\bin\\claude.exe" : null)
   const plan = terminalLaunch('claude_login', { platform: 'win32', repo: 'C:\\Users\\Ján\\Jarvis', env: { SystemRoot: 'C:\\Windows' }, find, childEnv: { Path: 'C:\\Windows' } })
   const script = Buffer.from(plan.args[5], 'base64').toString('utf16le')
-  assert.equal(script, `$Host.UI.RawUI.WindowTitle = 'Prihlásenie do Claude'; & 'C:\\Users\\Ján O''Neil\\.local\\bin\\claude.exe' auth login`)
+  assert.equal(script, `${WIN_FRONT}; $Host.UI.RawUI.WindowTitle = 'Prihlásenie do Claude'; & 'C:\\Users\\Ján O''Neil\\.local\\bin\\claude.exe' auth login`)
   assert.equal(plan.args[5], psEncode(script))
   assert.deepEqual(plan.options.env, { Path: 'C:\\Windows' })
   // A program that is not found keeps its bare name, as before.

@@ -20,14 +20,18 @@ Do počítača sa stiahne súbor `jarvis-starter-main.zip`.
 **2. Rozbaľ ho a daj na dobré miesto.** ZIP je zbalený priečinok, tak ako je, sa použiť nedá.
 - **Mac:** dvakrát naň klikni. Vedľa neho vznikne priečinok `jarvis-starter-main`. Presuň ho zo Stiahnutých do svojho
   domovského priečinka (vo Finderi *Prejsť → Domov*) a pokojne ho premenuj na `Jarvis`.
-- **Windows:** klikni naň pravým tlačidlom, zvoľ *Extrahovať všetko* a ako cieľ daj napríklad `C:\Users\tvoje-meno\Jarvis`.
+- **Windows:** klikni naň pravým tlačidlom, zvoľ *Extrahovať všetko* a ako cieľ daj svoj domovský priečinok
+  `C:\Users\tvoje-meno`. Vznikne v ňom `jarvis-starter-main`, premenuj ho na `Jarvis`. Pozor, Windows rád vyrobí
+  priečinok v priečinku (`jarvis-starter-main\jarvis-starter-main`): správny je ten, v ktorom priamo vidíš súbory
+  `CLAUDE.md` a `README.md`. Ten vyberaj aj v ďalšom kroku.
 
 Dôležité: nenechávaj ho v Stiahnutých, na Ploche ani v Dokumentoch. Mac tam programom na pozadí nedovolí čítať
 a budík s rutinami by nefungovali.
 
 **3. Otvor ten priečinok vo svojej AI.** Jarvis nemá vlastnú appku na inštaláciu. Nainštaluje ho AI, ktorú už máš:
 - **Claude:** otvor aplikáciu Claude, hore prepni na kartu **Code**, klikni na výber priečinka a vyber priečinok `Jarvis`.
-  (V termináli: `cd ~/Jarvis` a `claude`.)
+  (V termináli: `cd ~/Jarvis` a `claude`.) Jarvis myslí cez Claude Code pre príkazový riadok, ktorý appka Claude
+  v sebe nemá. Príprava ho doinštaluje sama a otvorí okno s prihlásením, v prehliadači stačí kliknúť Povoliť.
 - **ChatGPT:** otvor Codex a vyber v ňom priečinok `Jarvis`. (V termináli: `cd ~/Jarvis` a `codex`.)
 - **Gemini:** otvor priečinok `Jarvis` v Antigravity. (V termináli: `cd ~/Jarvis` a `agy`.)
 
@@ -59,7 +63,7 @@ s tvojimi úpravami. Nič nesťahuješ znova a o pamäť ani nastavenia nepríde
 ## Čo má každý Jarvis
 
 - **Hlas.** Podržíš medzerník a hovoríš, odpovedá nahlas. Reč rozpoznáva Whisper priamo v tvojom počítači (vyberie sa podľa jeho výkonu). Hlas, meno aj to, či je to on alebo ona, si nastavíš jednou vetou.
-- **Ruky.** Zapneš kameru a ovládaš ho rukami: kurzor ide za dlaňou, štipnutím klikneš. Obraz neopúšťa počítač ([docs/RUKY.md](docs/RUKY.md)).
+- **Kamera.** Zapneš kameru a Jarvis vidí: „čo držím v ruke?", „čo som práve spravil?" a pozrie sa. Rukou pri tom ovládaš kurzor, štipnutím klikneš. Obraz ostáva v počítači, kým sa nepozrie ([docs/KAMERA.md](docs/KAMERA.md)).
 - **Vidí, na čo sa pozeráš.** „Čo to je", „odpíš na toto", „prelož mi to": pozrie sa na okno pred tebou, nič nekopíruješ ([docs/ZAZNAM.md](docs/ZAZNAM.md)).
 - **Záznam.** „Počúvaj ma" a nahráva mikrofón aj obrazovku, medzitým s tebou hovorí ďalej. Po konci z toho spraví poznámku, úlohy, termíny a návrhy správ. Všetko ostáva v tvojom počítači ([docs/ZAZNAM.md](docs/ZAZNAM.md)).
 - **Je živý.** Ozve sa sám na Nový rok, Vianoce a tvoje narodeniny, dá vedieť, keď dochádza batéria, a keď treba, zavolá ti na mobil.

@@ -2,6 +2,28 @@
 
 Čo je v ktorej verzii Jarvisa nové. Najnovšia verzia je hore. Ako aktualizovať: [docs/AKTUALIZACIE.md](docs/AKTUALIZACIE.md).
 
+## 1.12.2 (2026-12-10)
+
+Jarvis vidí cez kameru a veľa opráv podľa toho, čo ste mi napísali. Ďakujem za každý mail a správu.
+
+- **Kamera.** Opýtajte sa „čo držím v ruke?" alebo „pozri sa na stôl" a Jarvis sa pozrie cez kameru. Kamera sa pri
+  otázke zapne sama. Obraz ide do AI len vtedy, keď sa naozaj pozerá, a snímky sa do 10 minút zmažú. Ovládanie
+  rukami ostáva, čip sa teraz volá Kamera a okno je väčšie.
+- **Jeden hlas od začiatku do konca.** Keď hlasová služba na chvíľu nestihla, jedna veta zaznela iným hlasom a na
+  Windowse dokonca dva hlasy naraz. Teraz má každá odpoveď jeden hlas a naraz hovorí vždy len jeden.
+- **Hudba naozaj hrá.** „Pusti hudbu na Spotify" počká, kým sa Spotify spustí, a overí, že hrá. Na YouTube Jarvis
+  vyhľadá konkrétne video a pustí ho, namiesto úvodnej stránky.
+- **Otvorí planétu na povel.** „Otvor kalendár", „zavri to" a Jarvis otvorí alebo zavrie planétu na obrazovke.
+- **České Windows = čeština.** Jarvis berie jazyk z Windowsu, netreba nič nastavovať. Kým nevie, ako vás osloviť,
+  neoslovuje vás „pane".
+- **Prvé spustenie na Windowse.** Príprava sama doinštaluje Claude Code, otvorí prihlásenie a počká. Okno
+  s prihlásením sa dá dopredu, nie za Jarvisa, a po prihlásení Jarvis sám pokračuje, bez reštartu a bez starej chyby.
+- **Hlas hneď od prvej odpovede.** Hlas sa rozbieha už pri štarte, prvá odpoveď nie je len text.
+- **Rýchlejšie rozpoznávanie reči** na počítačoch bez grafickej karty a lepšie rozumie češtine.
+- **Medzerník** zapína mikrofón aj potom, čo ste niečo napísali.
+- **Priečinok v priečinku** po rozbalení ZIP-u na Windowse už nevadí.
+- **Server nespadne** kvôli jednému nečitateľnému súboru alebo odpojenému hlasovému procesu, chybu zapíše do logu a ide ďalej.
+
 ## 1.12.1 (2026-12-01)
 
 Oprava pre tých, ktorí majú Jarvisa na ChatGPT (Codex).

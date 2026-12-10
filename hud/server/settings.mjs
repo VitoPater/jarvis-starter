@@ -310,7 +310,12 @@ function readRawConfig() {
     if (err.code !== 'ENOENT') throw bad(`config/jarvis.json sa nedá prečítať: ${errMsg(err)}`, 500)
     try {
       const example = JSON.parse(readFileSync(EXAMPLE_FILE, 'utf8'))
-      return isObj(example) ? example : {}
+      if (!isObj(example)) return {}
+      // The template's language and form of address are placeholders: the computer's language and
+      // "not known yet" stand until the user says otherwise (config.mjs).
+      delete example.language
+      delete example.address
+      return example
     } catch {
       return {}
     }

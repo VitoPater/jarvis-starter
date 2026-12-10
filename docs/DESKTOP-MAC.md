@@ -92,7 +92,7 @@ Bez Chromu, Edge aj Brave sa Jarvis otvorí ako karta v predvolenom prehliadači
   (`NativeMic` v `main.swift`, na stránke `hud/public/js/native-mic.js`), nie jadro Safari. Zachytávanie cez jadro
   Safari pri každom otvorení mikrofónu na chvíľu reštartuje zvukové zariadenia celého počítača a hovor v inej appke
   (Discord) pri tom príde o mikrofón. Natívny vstup sa dotkne len mikrofónu a vlna pri hovorení beží od prvej chvíle.
-  Kameru na ovládanie rukami dostane len stránka Jarvisa a až po kliknutí na jej čip.
+  Kameru dostane len stránka Jarvisa: po kliknutí na čip Kamera, alebo keď sa Jarvisa opýtaš na niečo pred ňou.
 
 ## Ladenie
 

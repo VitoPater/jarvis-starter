@@ -4,6 +4,7 @@
  *
  *   open_app(name)   opens (or brings forward) an application
  *   open_url(url)    opens a web page in the default browser
+ *   play_music(app, query)  really starts music: Spotify, Apple Music or a YouTube video (server/music.mjs)
  *   media(action)    play, pause, next and previous track in the running player
  *   volume(…)        the computer's volume
  *   screen_look(…)   a picture of what the user is looking at (the front window that is not Jarvis), server/screen.mjs
@@ -14,6 +15,8 @@
  */
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { searchYoutube } from '../media.mjs'
+import { mediaAction, playMusic } from '../music.mjs'
 import { captureScreen, pruneScreens } from '../screen.mjs'
 import { TERMINAL_ACTIONS, openTerminal } from '../terminal.mjs'
 import { serveMcp } from './stdio.mjs'
@@ -71,25 +74,10 @@ function read(cmd, args) {
 
 const SYS32 = IS_WIN ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32` : ''
 const POWERSHELL = IS_WIN ? `${SYS32}\\WindowsPowerShell\\v1.0\\powershell.exe` : ''
-/** Windows media and volume keys (virtual key codes), sent the way a keyboard would. The script is static, the key is a number. */
-const WIN_KEYS = { play_pause: 179, next: 176, previous: 177, up: 175, down: 174, mute: 173 }
+/** Windows volume keys (virtual key codes), sent the way a keyboard would. The script is static, the key is a number. */
+const WIN_KEYS = { up: 175, down: 174, mute: 173 }
 const winKey = (code, times = 1) =>
   run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `$s = Add-Type -PassThru -Name K -Namespace J -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; 1..${Math.max(1, Math.min(50, Math.round(times)))} | ForEach-Object { $s::keybd_event(${Number(code)}, 0, 0, [UIntPtr]::Zero); $s::keybd_event(${Number(code)}, 0, 2, [UIntPtr]::Zero) }`])
-
-/** Music and video players the Mac can be asked by name. The first one that is running gets the command. */
-const MAC_PLAYERS = ['Spotify', 'Music']
-const MAC_VERB = { play_pause: 'playpause', play: 'play', pause: 'pause', next: 'next track', previous: 'previous track' }
-
-async function media(action) {
-  if (!MAC_VERB[action]) return { ok: false, error: 'neznáma akcia' }
-  if (IS_WIN) return winKey(WIN_KEYS[action === 'play' || action === 'pause' ? 'play_pause' : action])
-  if (!IS_MAC) return { ok: false, error: 'na tomto systéme to zatiaľ neviem' }
-  // Static AppleScript: the player name comes from a fixed list, the verb from a fixed table.
-  const running = await read('/usr/bin/osascript', ['-e', 'tell application "System Events" to get name of (processes where background only is false)'])
-  const player = MAC_PLAYERS.find((p) => running.split(', ').includes(p))
-  if (!player) return { ok: false, error: 'nebeží Spotify ani Hudba. Povedz, čo mám pustiť, a otvorím to.' }
-  return run('/usr/bin/osascript', ['-e', `tell application "${player}" to ${MAC_VERB[action]}`])
-}
 
 async function volume({ level, change, mute }) {
   if (IS_MAC) {
@@ -130,11 +118,21 @@ serveMcp({
       },
     },
     {
+      name: 'play_music',
+      description:
+        'Pustí hudbu naozaj: otvorí prehrávač, počká, kým naštartuje, a overí, že hrá. Na „pusti hudbu", „pusti Spotify", „pusti mi na YouTube …". Neotváraj predtým open_app ani open_url, ani potom nevolaj media. app: spotify (predvolené), youtube, music (Apple Music, len Mac). query: pri youtube čo pustiť (pieseň, interpret, žáner, alebo odkaz na video), pri spotify len odkaz alebo URI zo Spotify; bez query Spotify pustí, čo hral naposledy. Spotify podľa názvu piesne hľadať nevie: vtedy ponúkni YouTube.',
+      inputSchema: { type: 'object', properties: { app: { type: 'string', enum: ['spotify', 'youtube', 'music'] }, query: { type: 'string' } } },
+      handler: async ({ app, query } = {}) => {
+        const r = await playMusic({ app, query }, { openUrl, search: (q) => searchYoutube(q, { count: 5 }) })
+        return r.ok ? r.text : { text: r.text, isError: true }
+      },
+    },
+    {
       name: 'media',
-      description: 'Ovláda prehrávanie hudby alebo videa na počítači: play_pause, play, pause, next, previous. Na „pusti hudbu", „zastav to", „ďalšia pesnička".',
+      description: 'Ovláda prehrávač, ktorý už beží: play_pause, play, pause, next, previous. Na „zastav to", „pokračuj", „ďalšia pesnička", „predošlá". Na „pusti hudbu" je play_music.',
       inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['play_pause', 'play', 'pause', 'next', 'previous'] } }, required: ['action'] },
       handler: async ({ action }) => {
-        const r = await media(String(action))
+        const r = await mediaAction(String(action))
         return r.ok ? 'Hotovo.' : { text: `Nepodarilo sa: ${r.error}`, isError: true }
       },
     },

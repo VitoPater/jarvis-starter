@@ -25,13 +25,14 @@
  *       tool; an agent working in this folder uses these commands.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { INSTALL_HINT, antigravityStatus } from '../hud/server/antigravity.mjs'
 import { CODEX_HOME_FIX, codexHomeProblem, codexHomeText } from '../hud/server/codex-home.mjs'
 import { PROVIDERS, cleanEnv } from '../hud/server/provider.mjs'
 import { STEPS, SETUP_FILE, getSetup, noteSetup } from '../hud/server/setup.mjs'
 import { normalizeSurface, surfacesFor } from '../hud/server/surface.mjs'
+import { openTerminal } from '../hud/server/terminal.mjs'
 import { DATA_DIR, IS_MAC, IS_WIN, PORT, REPO, WIN_POWERSHELL, findBin, hudAlive, parseArgs, sh } from './lib.mjs'
 
 const argv = process.argv.slice(2)
@@ -112,6 +113,30 @@ function prepare(script, { timeoutMs }) {
 
 say('\nJ.A.R.V.I.S. · príprava\n')
 
+// "Extract all" on Windows puts the ZIP's folder inside a folder of the same name, and the user opens the
+// outer one in Claude: there is no CLAUDE.md there, so the AI never reads how Jarvis works. When the outer
+// folder holds nothing but this one, it gets a short CLAUDE.md and AGENTS.md that point inside.
+{
+  const parent = dirname(REPO)
+  let entries = []
+  try {
+    entries = readdirSync(parent).filter((n) => !/^(\.|desktop\.ini$|thumbs\.db$)/i.test(n))
+  } catch {
+    entries = []
+  }
+  const inner = basename(REPO)
+  if (entries.length === 1 && entries[0] === inner && !existsSync(join(parent, 'CLAUDE.md')) && !existsSync(join(parent, 'AGENTS.md'))) {
+    const note = `# Jarvis je o priečinok nižšie\n\nJarvis (jeho CLAUDE.md, AGENTS.md a skripty) je v podpriečinku \`${inner}\`. Všetky príkazy spúšťaj tam (\`cd ${inner}\`).\nPri ďalšom otvorení v Claude, Codexe alebo Antigravity vyber rovno priečinok \`${inner}\`.\n`
+    try {
+      writeFileSync(join(parent, 'CLAUDE.md'), `${note}\n@${inner}/CLAUDE.md\n`)
+      writeFileSync(join(parent, 'AGENTS.md'), note)
+      say(`Priečinok je rozbalený v priečinku: Jarvis je v ${REPO}. Vonkajšiemu priečinku som pridal odkaz, aby ho AI našla aj odtiaľ.`)
+    } catch {
+      // read-only parent: nothing to point from
+    }
+  }
+}
+
 // 1. packages
 if (!existsSync(join(REPO, 'node_modules', 'three', 'package.json'))) {
   say('Inštalujem súčasti obrazovky (raz, asi minútu)…')
@@ -135,18 +160,45 @@ mkdirSync(DATA_DIR, { recursive: true })
   }
   if (raw.ai !== ai.id) writeFileSync(SETUP_FILE, `${JSON.stringify({ ...raw, ai: ai.id }, null, 2)}\n`, { mode: 0o600 })
 }
-if (!ai.bin()) {
-  step('ai', false, `${ai.product} nie je nainštalovaný.`, ai.id === 'antigravity' ? INSTALL_HINT : ai.id === 'codex' ? 'Nainštaluj: npm i -g @openai/codex, potom: codex login' : IS_WIN ? 'PowerShell: irm https://claude.ai/install.ps1 | iex, potom: claude' : 'Terminál: curl -fsSL https://claude.ai/install.sh | bash, potom: claude')
-} else if (ai.id === 'claude') {
+// The Claude app on the desktop (its Code tab too) has no command line Claude of its own, and that one
+// is what Jarvis thinks with. It is installed here with Anthropic's installer, like uv below.
+if (ai.id === 'claude' && !ai.bin()) {
+  say('Inštalujem Claude Code pre príkazový riadok (appka Claude ho v sebe nemá a Jarvis s ním myslí)…')
+  const r = IS_WIN
+    ? await sh(WIN_POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], { timeout: 8 * 60_000 })
+    : await sh('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], { timeout: 8 * 60_000 })
+  if (r.code !== 0 || !ai.bin()) say('  Inštalácia Claude Code nedobehla.')
+}
+
+/** What `claude auth status` says: { loggedIn, plan }. */
+async function claudeAuth() {
   const auth = await sh(ai.bin(), ['auth', 'status', '--json'])
-  let info = null
   try {
-    info = JSON.parse(auth.out.slice(auth.out.indexOf('{'), auth.out.lastIndexOf('}') + 1))
+    const info = JSON.parse(auth.out.slice(auth.out.indexOf('{'), auth.out.lastIndexOf('}') + 1))
+    return { loggedIn: info?.loggedIn === true, plan: String(info?.subscriptionType ?? '').toLowerCase() }
   } catch {
-    info = null
+    return { loggedIn: false, plan: '' }
   }
-  const plan = String(info?.subscriptionType ?? '').toLowerCase()
-  if (info?.loggedIn !== true) step('ai', false, 'Claude Code nie je prihlásený.', 'Spusti: claude auth login (v prehliadači klikni Povoliť)')
+}
+
+if (!ai.bin()) {
+  step('ai', false, `${ai.product} nie je nainštalovaný. Jarvis bez neho neodpovedá.`, ai.id === 'antigravity' ? INSTALL_HINT : ai.id === 'codex' ? 'Nainštaluj: npm i -g @openai/codex, potom: codex login' : IS_WIN ? 'PowerShell: irm https://claude.ai/install.ps1 | iex, potom: claude auth login' : 'Terminál: curl -fsSL https://claude.ai/install.sh | bash, potom: claude auth login')
+} else if (ai.id === 'claude') {
+  let info = await claudeAuth()
+  // Not signed in: the login window opens right away and setup waits for it, so Jarvis does not
+  // come up without a brain and greet the user with an error.
+  if (!info.loggedIn && !json) {
+    const opened = await openTerminal('claude_login')
+    if (opened.ok) {
+      say('Otvoril som okno s prihlásením do Claude. V prehliadači klikni Povoliť, potom okno zavri. Čakám najviac 5 minút…')
+      for (let waited = 0; waited < 5 * 60_000 && !info.loggedIn; waited += 4000) {
+        await new Promise((r) => setTimeout(r, 4000))
+        info = await claudeAuth()
+      }
+    }
+  }
+  const plan = info.plan
+  if (!info.loggedIn) step('ai', false, 'Claude Code nie je prihlásený. Jarvis sa ukáže, ale kým sa neprihlásiš, neodpovie.', 'Spusti: claude auth login (v prehliadači klikni Povoliť). Jarvis to potom zistí sám, reštart netreba.')
   else if (plan === 'free') step('ai', false, 'Claude je prihlásený bezplatným účtom. Jarvis potrebuje predplatné Pro alebo Max.', 'claude.ai/upgrade, potom: claude auth login')
   else step('ai', true, `Mozog: Claude (${plan || 'predplatné'}).`)
 } else if (ai.id === 'antigravity') {

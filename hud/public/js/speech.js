@@ -4,7 +4,8 @@
 //           in the desktop app the app captures the microphone itself (native-mic.js) and the
 //           recording is a WAV file
 //   browser the browser's own speech recognition (Chrome, Edge), nothing to install
-// When the server has no voice engine, sentences marked `speak` are read by speechSynthesis.
+// When the server has no voice engine, sentences marked `speak` are read by speechSynthesis, in the
+// same order as the clips and never at the same time as one: one voice at a time, always.
 
 import { dressUtterance } from './browser-voice.js'
 import { clamp } from './format.js'
@@ -29,9 +30,15 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
   // Fronta klipov aktuálneho ťahu.
   let turn = null
   let expected = null
-  const clips = new Map() // seq → {seq, url, text, last, buffer, failed}
+  const clips = new Map() // seq → {seq, url, text, last, buffer, failed, speak}
   const scheduled = [] // [{seq, source, ctxStart, ctxEnd, text, key}]
+  // Turns that were stopped or replaced by a newer one: their late clips are dropped. Before, a late
+  // clip of the previous reply took the queue back from the new one and the two cut into each other.
   const stopped = new Set()
+  const retire = (t) => {
+    stopped.add(t)
+    if (stopped.size > 64) stopped.delete(stopped.values().next().value)
+  }
   let waitingSince = null
   let lastEnd = 0
 
@@ -99,34 +106,48 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
     const t = String(msg.turn ?? '')
     if (msg.stop) {
       if (t === turn || !turn) stop()
-      else stopped.add(t)
+      else retire(t)
       return
     }
     if (stopped.has(t)) return
-    if (msg.speak && !msg.url) return speakBrowser(t, msg)
-    if (!msg.url) return
+    const speak = Boolean(msg.speak && !msg.url)
+    if (!msg.url && !speak) return
     if (t !== turn) {
+      if (turn) retire(turn)
       stopAll()
       turn = t
       expected = 0
       clips.clear()
     }
     const seq = Number(msg.seq) || 0
-    if (clips.has(seq)) return
-    const clip = { seq, url: msg.url, text: msg.text ?? '', last: Boolean(msg.last), buffer: null, failed: false }
+    if (clips.has(seq) || (expected !== null && seq < expected)) return
+    const clip = { seq, url: speak ? null : msg.url, text: msg.text ?? '', last: Boolean(msg.last), buffer: null, failed: false, speak }
     clips.set(seq, clip)
+    if (speak) {
+      // Nothing to read it with: the sentence counts as said, the queue goes on.
+      if (!window.speechSynthesis || !clip.text) {
+        clip.failed = true
+        onPlayed?.(t, seq)
+      }
+      return pump()
+    }
     wakeAudio()
     load(clip)
   }
 
-  /** Naplánuje ďalší klip hneď za predchádzajúci (bez medzery v reči). */
+  /**
+   * Naplánuje ďalší klip hneď za predchádzajúci (bez medzery v reči). Veta pre hlas prehliadača počká,
+   * kým dohrá naplánovaný zvuk, a ďalšie klipy počkajú, kým ju prehliadač dočíta.
+   */
   function pump() {
-    if (!ctx || expected === null) return
+    if (expected === null) return
     for (;;) {
+      // The browser is reading a sentence: the next one waits for its end (it calls pump again).
+      if (synthCount) return
       const clip = clips.get(expected)
       if (!clip) {
         // Chýba klip v poradí: počkaj, a keď sú za ním hotové ďalšie, po chvíli ho preskoč.
-        const later = [...clips.values()].filter((c) => c.seq > expected && (c.buffer || c.failed))
+        const later = [...clips.values()].filter((c) => c.seq > expected && (c.buffer || c.failed || c.speak))
         if (later.length) {
           waitingSince ??= now()
           // Na začiatku ťahu čakaj na prvú vetu kratšie (seq môže začínať od 1).
@@ -145,6 +166,14 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
         expected += 1
         continue
       }
+      if (clip.speak) {
+        // Still playing through WebAudio: the source's end calls pump again.
+        if (scheduled.length) return
+        clips.delete(expected)
+        expected += 1
+        speakBrowser(turn, clip)
+        return
+      }
       if (!clip.buffer) return
       const source = ctx.createBufferSource()
       source.buffer = clip.buffer
@@ -158,6 +187,8 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
         if (i >= 0) {
           scheduled.splice(i, 1)
           onPlayed?.(playedTurn, entry.seq)
+          // A sentence for the browser's voice may be waiting for this one to end.
+          if (!scheduled.length && playedTurn === turn) pump()
         }
       }
       scheduled.push(entry)
@@ -168,29 +199,34 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
     }
   }
 
-  // ── fallback voice: the browser reads the sentence itself ──
+  // ── fallback voice: the browser reads the sentence itself, one at a time, in the queue's order ──
   let synthCue = null
   let synthCount = 0
-  function speakBrowser(t, msg) {
+  // Grows with every stop: an utterance that was cancelled reports its end late and must not touch the next one.
+  let synthGen = 0
+  function speakBrowser(t, clip) {
     const synth = window.speechSynthesis
-    if (!synth || !msg.text) return onPlayed?.(t, Number(msg.seq) || 0)
-    if (t !== turn) {
-      stopAll()
-      turn = t
-      expected = null
-      clips.clear()
-    }
     // The language and the man or woman chosen in the settings (browser-voice.js).
-    const u = dressUtterance(new SpeechSynthesisUtterance(msg.text), synth, lang, gender)
+    const u = dressUtterance(new SpeechSynthesisUtterance(clip.text), synth, lang, gender)
     u.rate = 1.05
-    const seq = Number(msg.seq) || 0
+    const seq = clip.seq
+    const key = `${t}:${seq}`
     synthCount++
-    u.onstart = () => (synthCue = { key: `${t}:${seq}`, text: msg.text, t: now(), end: now() + Math.max(1.2, msg.text.length * 0.07) })
-    const finish = () => {
+    const gen = synthGen
+    let done = false
+    // Chrome sometimes never reports the end of an utterance: the queue must not stand still forever.
+    const guard = setTimeout(() => finish(), Math.max(10, clip.text.length * 0.2) * 1000)
+    function finish() {
+      if (done) return
+      done = true
+      clearTimeout(guard)
+      if (gen !== synthGen) return
       synthCount = Math.max(0, synthCount - 1)
-      if (synthCue?.key === `${t}:${seq}`) synthCue = null
+      if (synthCue?.key === key) synthCue = null
       onPlayed?.(t, seq)
+      if (t === turn) pump()
     }
+    u.onstart = () => (synthCue = { key, text: clip.text, t: now(), end: now() + Math.max(1.2, clip.text.length * 0.07) })
     u.onend = finish
     u.onerror = finish
     synth.speak(u)
@@ -198,6 +234,7 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
 
   function stopAll() {
     if (synthCount) window.speechSynthesis?.cancel()
+    synthGen++
     synthCount = 0
     synthCue = null
     for (const s of scheduled.splice(0)) {
@@ -212,7 +249,7 @@ export function createSpeech({ onBlocked, onError, onPlayed, desktop = false } =
 
   /** Esc: zastaví hlas aj zvyšok fronty, ďalšie klipy tohto ťahu ignoruje. */
   function stop() {
-    if (turn) stopped.add(turn)
+    if (turn) retire(turn)
     stopAll()
     clips.clear()
     expected = null

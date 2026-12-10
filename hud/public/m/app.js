@@ -320,6 +320,12 @@ audio.preload = 'auto'
 let unlocked = false
 let playing = null
 let speakTurn = null
+// Replies that were stopped or replaced by a newer one: their late sentences are dropped, two replies never cut into each other.
+const retired = new Set()
+const retire = (t) => {
+  retired.add(t)
+  if (retired.size > 64) retired.delete(retired.values().next().value)
+}
 const clips = new Map()
 let nextSeq = null
 let gapSince = 0
@@ -406,11 +412,14 @@ function onTts(msg) {
   if (!msg || owner !== me) return
   const t = String(msg.turn ?? '')
   if (msg.stop) {
+    retire(t)
     if (t === speakTurn) stopVoice()
     return
   }
   if (!msg.url && !msg.speak) return
+  if (retired.has(t)) return
   if (t !== speakTurn) {
+    if (speakTurn) retire(speakTurn)
     stopVoice()
     speakTurn = t
   }

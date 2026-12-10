@@ -22,7 +22,7 @@ Inštalácia `uv` (jeden príkaz):
 
 Kto Jarvis je a akým hlasom hovorí, sa nastavuje v nastaveniach HUD, alebo mu to stačí povedať:
 „hovor ženským hlasom", „hovor pomalšie", „oslovuj ma pani", „tykaj mi", „volaj sa Friday".
-Zmena platí hneď, bez reštartu. Ukladá sa do `config/jarvis.json`:
+Zmena platí od ďalšej odpovede, bez reštartu. Ukladá sa do `config/jarvis.json`:
 
 ```json
 {
@@ -50,6 +50,17 @@ Na výber sú aj viacjazyčné hlasy (Andrew, Brian, Rémy, Ava, Emma, Vivienne)
 a po česky hovoria s ľahkým cudzím prízvukom. V nastaveniach si každý hlas môžeš pred uložením vypočuť.
 
 Každý hlas má vlastné nahrávky v `data/tts/`, takže po zmene hlasu nezaznie nič starým hlasom.
+
+### Jedna odpoveď, jeden hlas
+
+Hlas sa vyberie pri prvej vete odpovede a drží sa do jej konca. Keď hlas Edge na nejakú vetu neodpovie (výpadok
+siete), Jarvis to skúsi ešte raz. Keď nepomôže ani to, prepne na náhradný hlas (Mac: `say`, Windows: hlas prehliadača)
+celý zvyšok odpovede naraz, nikdy nie jednu vetu, takže sa hlasy v odpovedi nestriedajú. Ďalšia odpoveď skúsi Edge
+znova (po troch výpadkoch za sebou až o dve minúty).
+
+Naraz hovorí vždy len jeden prehrávač: okno, ktoré vlastní hlas (appka na ploche pred oknom v prehliadači), alebo
+reproduktory počítača, keď nie je otvorené žiadne okno. Kto odpoveď hrá, sa rozhodne pri jej prvej vete. Nová správa
+zvyšok predošlej odpovede stíši a ohlásenia (rutiny, úlohy) čakajú, kým Jarvis dohovorí.
 
 Keď okno HUD nie je otvorené, Jarvis hovorí cez reproduktory počítača tým istým hlasom: budík ráno, pripomienky
 a výsledky rutín. Na Macu prehráva `afplay`, na Windows PowerShell. Keď to nechceš (okrem budíka), daj do `.env`

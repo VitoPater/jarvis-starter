@@ -8,9 +8,27 @@ Jarvis smie v počítači všetko, čo ty. Čo z toho vie spraviť na jednu vetu
 |---|---|
 | „otvor Spotify", „otvor kalkulačku" | otvorí alebo vytiahne dopredu aplikáciu |
 | „otvor stránku…" | otvorí web v tvojom prehliadači |
-| „pusti hudbu", „zastav to", „ďalšia" | prehrávanie (macOS: Spotify alebo Hudba, Windows: klávesy médií) |
+| „pusti hudbu", „pusti Spotify" | spustí Spotify (na Macu aj Hudbu), počká, kým naštartuje, a overí, že hrá |
+| „pusti mi na YouTube…" | vyhľadá video a otvorí ho v prehliadači, kde sa samo spustí |
+| „zastav to", „pokračuj", „ďalšia" | prehrávač, ktorý už beží |
 | „daj to hlasnejšie", „hlasitosť na tridsať", „stíš to" | hlasitosť počítača |
 | pošleš odkaz na video | otvorí ho v kine na ploche ([VIDEO.md](VIDEO.md)) |
+
+### Hudba: čo ide a čo nie
+
+- **Spotify** pustí to, čo hral naposledy, alebo skladbu či playlist z odkazu zo Spotify. Konkrétnu pieseň podľa
+  názvu v Spotify pustiť nevie: Spotify to dovolí len cez prihlásenie pre vývojárov. Vtedy ponúkne YouTube.
+  Keď Spotify po spustení nemá čo hrať (čerstvá inštalácia), povie to.
+  - **macOS:** ovláda ho cez AppleScript. Prvýkrát sa macOS spýta, či smie Jarvis ovládať Spotify: povoľ to
+    (Nastavenia systému → Súkromie a bezpečnosť → Automatizácia).
+  - **Windows:** spustí ho a cez ovládanie médií vo Windowse mu pošle Play (nie prepínač play/pauza, takže nič,
+    čo hrá, nezastaví) a počká, kým hlási, že hrá. Na veľmi starom Windowse bez tohto ovládania stlačí kláves Play,
+    keď je okno Spotify hore, a či hrá, nevie overiť.
+- **YouTube** potrebuje vedieť, čo pustiť (pieseň, interpret, žáner alebo odkaz). Video vyhľadá cez `yt-dlp` (pripraví sa
+  samo cez `uv`) a otvorí jeho adresu, video sa spustí samo. Prehliadač môže automatické spustenie so zvukom zablokovať,
+  hlavne keď na YouTube ešte nič nepozeráš: potom stačí kliknúť na video. Bez `uv` otvorí výsledky hľadania a povie,
+  že treba kliknúť.
+- **Hudba (Apple Music)** len na Macu: pustí, čo je vo fronte, a keď nič, celú knižnicu.
 
 ## Ako úloha na pozadí
 
@@ -58,6 +76,6 @@ Rámik zhasne pár sekúnd po poslednom kroku. Úlohu zastavíš kedykoľvek v j
 
 ## Keď chceš viac
 
-Ovládanie na jednu vetu sú nástroje v `hud/server/mcp/computer.mjs` (`open_app`, `open_url`, `media`, `volume`).
+Ovládanie na jednu vetu sú nástroje v `hud/server/mcp/computer.mjs` (`open_app`, `open_url`, `play_music`, `media`, `volume`).
 Chýba ti tam niečo, čo robíš často (uzamknúť počítač, prepnúť zvukový výstup, zapnúť Nerušiť)? Povedz to Jarvisovi,
 doplní si nástroj a jeho meno do `allowedTools()` v `hud/server/brain.mjs`.

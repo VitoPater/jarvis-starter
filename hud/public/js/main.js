@@ -267,6 +267,9 @@ const T0 = now()
 const api = createApi({ token: params.get('token') })
 /** Record mode: the chip, the indicator and the microphone chunks (record.js). */
 let record = null
+/** The camera window and the hand cursor (hands.js), made in the page setup. */
+let hands = null
+let cameraBeat = 0
 
 let snapshot
 let scene = null
@@ -631,6 +634,8 @@ function onWorld(w) {
   if (w.panel === 'settings') return settings?.open(w.tab)
   // A flare without a camera move: an orb Jarvis just added or filled lights up.
   if (w.flare) (live.flareTimes[w.flare] ??= []).push(now())
+  // hud_open: Jarvis opens a planet (as a click on it does), or leaves the one that is open.
+  if ('open' in w) return w.open ? focusNode(w.open) : void dossier?.close()
   if (w.focus === 'appky') return focusNode('appky', w.app ?? null)
   world.focus = w.focus ? { node: w.focus, since: now() } : null
   world.caption = w.focus ? w.caption ?? null : null
@@ -697,6 +702,19 @@ function connectEvents() {
     onVoice(v)
   })
   initControl({ on })
+  // The camera (server/camera.mjs): Jarvis asks for one look, or switches the camera on and off.
+  // The window that has the camera answers; when none has, the one that owns the voice switches it on.
+  on('camera', async (m) => {
+    if (!hands || (!hands.isOn() && !ownsAudio())) return
+    if (typeof m.set === 'boolean') return void (m.set ? hands.start() : hands.stop())
+    if (!m.look) return
+    try {
+      await api.cameraShot({ id: m.look, ...(await hands.look()) })
+    } catch (err) {
+      // Another window was quicker (404), or there is no picture: then Jarvis hears why.
+      if (err?.status !== 404) api.cameraShot({ id: m.look, error: err?.message ?? 'Kamera nedala obraz.' }).catch(() => {})
+    }
+  })
   record = initRecord({ on, toast: (text, o) => ui.toast(text, o), ownsAudio, token: params.get('token'), desktop: DESKTOP })
   // Results of jobs as notifications of the system: the desktop app shows them, a click opens the job.
   on('notify', (n) => {
@@ -1201,9 +1219,12 @@ function bindControls() {
       } else if (typing) input.blur()
       return
     }
-    if (typing) return
+    // An empty command line has no use for a space: Space talks there too, so having typed once
+    // does not quietly turn the microphone key off.
+    if (typing && !(e.code === 'Space' && !input.value)) return
     if (e.code === 'Space') {
       e.preventDefault()
+      if (typing) input.blur()
       if (!e.repeat) pttStart('key')
     } else if (e.key === 'Enter' || e.key === '/') {
       e.preventDefault()
@@ -1228,6 +1249,8 @@ function bindControls() {
     e.preventDefault()
     const text = input.value
     input.value = ''
+    // Sent: the focus leaves the line, so Space is the microphone again right away.
+    input.blur()
     send(text, 'text')
   })
   input.addEventListener('focus', () => cmd.classList.add('is-focus'))
@@ -1255,10 +1278,11 @@ function bindControls() {
   // Po kliknutí na čip alebo orb fokus preč, inak by medzerník „klikol" tlačidlo namiesto počúvania.
   for (const b of document.querySelectorAll('button')) b.addEventListener('mouseup', () => b.blur())
   document.getElementById('chip-film').addEventListener('click', () => setFilm(!film))
-  // Hand control: the camera chip opens the camera window and the hand cursor (hands.js).
+  // The camera: the chip opens the camera window. Jarvis looks through it when asked and the hand
+  // moves a cursor (hands.js).
   const handsChip = document.getElementById('chip-hands')
-  const HANDS = { off: ['is-off', 'Ruky'], loading: ['is-warn', 'Ruky sa pripravujú'], on: ['is-on', 'Ruky'], blocked: ['is-err', 'Kamera zamietnutá'], error: ['is-err', 'Ruky nefungujú'] }
-  const hands = createHands({
+  const HANDS = { off: ['is-off', 'Kamera'], loading: ['is-warn', 'Kamera sa zapína'], on: ['is-on', 'Kamera'], blocked: ['is-err', 'Kamera zamietnutá'], error: ['is-err', 'Kamera nefunguje'] }
+  hands = createHands({
     isHot: (x, y) => !dossier?.isOpen() && !appsWorld?.isOpen() && Boolean(core.pick?.(x, y)),
     onState: ({ state: s }) => {
       const [cls, text] = HANDS[s] ?? HANDS.off
@@ -1266,7 +1290,11 @@ function bindControls() {
       handsChip.classList.add(cls)
       handsChip.querySelector('span').textContent = text
       handsChip.setAttribute('aria-pressed', String(s === 'on' || s === 'loading'))
-      if (s === 'on') ui.toast('Ovládanie rukami beží · štipni prstami a klikneš', { iconName: 'kamera', ms: 3600 })
+      if (s === 'on') ui.toast('Kamera beží · opýtaj sa, čo vidím · štipnutím klikneš', { iconName: 'kamera', ms: 3600 })
+      // The server knows the camera is on only while this window keeps saying so.
+      clearInterval(cameraBeat)
+      if (s === 'on') cameraBeat = setInterval(() => api.cameraState(true).catch(() => {}), 20_000)
+      if (s === 'on' || s === 'off') api.cameraState(s === 'on').catch(() => {})
     },
   })
   handsChip.addEventListener('click', () => hands.toggle())

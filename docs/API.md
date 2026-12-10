@@ -206,6 +206,17 @@ conversation.
 | `GET /api/record` | `{ ok, active, recent, sttReady }`. A session: `{ id, title, status: recording\|finishing\|processing\|done\|failed, startedAt, endedAt, lastChunkAt, seconds, chunks, nextSeq, nextPart, bytes, screen: video\|shots, shots, transcribedSeconds, stt, interrupted, job, note, warn, dir }`. |
 | `GET /api/record/:id` | One session plus `transcript` (its last 6000 characters) and `transcriptFile`. |
 
+### Camera
+
+The camera is read in the page (`hud/public/js/hands.js`). The server never opens it: it asks the page for one look
+when the brain calls `camera_look` (`hud/server/camera.mjs`).
+
+| | |
+|---|---|
+| `POST /api/camera/state` | `{ on }` → `{ ok, on }`. The page says its camera is on (repeated every 20 s) or off. While it is on, the brain's context says so. |
+| `POST /api/camera/shot` | `{ id, now, strip?, width, height, frames, seconds, started }` or `{ id, error }`: the page's answer to the event `camera { look: id }`. `now` and `strip` are JPEG data URLs (at most 1.5 MB each). The files land in `data/cache/camera/`, at most six, none older than ten minutes. |
+| `GET /api/hands/model` | The hand model for the page (MediaPipe Hand Landmarker, downloaded once and checked). |
+
 ### Login card
 
 A service that needs the user's own credentials (Garmin) gets a card in the conversation instead of a terminal
@@ -249,12 +260,16 @@ chat {turn:7, phase:"card-update", card:{ id, … }}
 
 `fix` is an action of `POST /api/terminal`: the page shows a button that opens the login window.
 
-- `tts { turn, seq, url, text, last, durMs, speak }`: clips sentence by sentence, play them in `seq` order.
-  `speak: true` with `url: null` means the page reads the sentence itself (`speechSynthesis`).
-  `{ turn, stop: true }` silences the turn.
+- `tts { turn, seq, url, text, last, durMs, speak, local? }`: clips sentence by sentence, play them in `seq` order.
+  `speak: true` with `url: null` means the page reads the sentence itself (`speechSynthesis`), in its place in
+  the order, after the clip before it ends. All sentences of one turn have one voice (`hud/server/tts.mjs`
+  `speechQueue`). `local: true` (no `url`): the computer's speakers play this turn, the page stays quiet.
+  `{ turn, stop: true }` silences the turn. A page plays one turn at a time: a newer turn replaces the older one,
+  and late clips of a replaced turn are dropped.
 - `voice { state, heard, level }`: `idle | wake | listening | transcribing | thinking | speaking`.
 - `settings { … }`: the whole body of `GET /api/settings`, after every change and about once a second while the
   local Whisper is being prepared (`stt.prepare` carries the progress, `stt.engine` flips when it is ready).
+- `camera { look: id }` asks the window with the camera (or the one that owns the voice, which then switches it on) for one look, answered with `POST /api/camera/shot`; `camera { set: true | false }` switches the camera window on or off.
 - `world { focus, caption }`: the camera flies to a node. Nodes: `ludia projekty questy kalendar rutiny udalosti spravy fotky spanok`.
 - `import { id, name, source, label, detail, stage, progress, state, result?, error?, pending }`: one import changed.
   `state`: `importing` (waiting in the queue or running, `progress` 0 to 1), `review` (people wait for the user),
@@ -272,8 +287,9 @@ chat {turn:7, phase:"card-update", card:{ id, … }}
 The voice brain is a warm `claude -p` process with three MCP servers from `hud/server/mcp/`:
 
 - `memory`: `calendar_list`, `view_todo`, `list_goals`, `upcoming_celebrations`, `get_health`, `memory_stats`, `search_notes`, `read_note`, `remember`, `add_todo`, `complete_todo`, `edit_todo`, `delete_todo`, `add_event`, `log_day`, `write_note`
-- `computer`: `open_app`, `open_url`, `media`, `volume`, `screen_look` (`{ selection?, whole? }`: a picture of the front window that is not Jarvis, or of the main screen; returns the picture itself and its path in `data/screen/`, plus the selected text with `selection`), `open_terminal` (`{ action }`: a terminal window with one known command, `hud/server/terminal.mjs`)
-- `jarvis-hud`: `hud_focus`, `hud_card`, `hud_log`, `show_media` (`{ paths, title? }`: photos, videos and audio as floating cards on the screen and thumbnails in a chat card; the files are allowed one by one under `GET /api/media/<id>`, see `hud/server/shown-media.mjs`), `weather`, `call_user`, `agent_task`, `agent_jobs`, `agent_reply`, `agent_stop`, `set_alarm` (runs `scripts/alarm.mjs`), `set_alarm_sound` (`{ sound }`: a file path, a link, `default` or `builtin`; runs `scripts/alarm.mjs sound`), `video_open` (`{ url }`), `video_seek` (`{ time, id? }`), `video_transcript` (`{ id?, from?, to?, query? }`), `video_info` (`{ id? }`), `video_control` (`{ action, rate?, id? }`), `video_close` (the video tools call `/api/video…`; text from a video is framed as data, never as instructions), `settings` (`{ set? }`: the same change as `POST /api/settings`, without `set` the current values and the voices), `record_start` (`{ title? }`), `record_stop`, `record_status` (record mode, `docs/ZAZNAM.md`), `ask_login` (`{ service }`: the login card, see Login card)
+- `computer`: `open_app`, `open_url`, `play_music` (`{ app: spotify|youtube|music, query? }`: starts the player,
+  waits for it and checks that it plays; YouTube plays the first video of a search, `hud/server/music.mjs`), `media`, `volume`, `screen_look` (`{ selection?, whole? }`: a picture of the front window that is not Jarvis, or of the main screen; returns the picture itself and its path in `data/screen/`, plus the selected text with `selection`), `open_terminal` (`{ action }`: a terminal window with one known command, `hud/server/terminal.mjs`)
+- `jarvis-hud`: `hud_focus`, `hud_open` (the screen flies into a planet and shows its panel and items, SSE `world { open: id | null }`), `hud_card`, `hud_log`, `camera_look` (one look through the camera of the Jarvis window: the frame of that moment and a strip of the last seconds, both as pictures and as paths in `data/cache/camera/`; switches the camera on when it is off, see `hud/server/camera.mjs`), `camera` (`{ on }`: the camera window on or off), `show_media` (`{ paths, title? }`: photos, videos and audio as floating cards on the screen and thumbnails in a chat card; the files are allowed one by one under `GET /api/media/<id>`, see `hud/server/shown-media.mjs`), `weather`, `call_user`, `agent_task`, `agent_jobs`, `agent_reply`, `agent_stop`, `set_alarm` (runs `scripts/alarm.mjs`), `set_alarm_sound` (`{ sound }`: a file path, a link, `default` or `builtin`; runs `scripts/alarm.mjs sound`), `video_open` (`{ url }`), `video_seek` (`{ time, id? }`), `video_transcript` (`{ id?, from?, to?, query? }`), `video_info` (`{ id? }`), `video_control` (`{ action, rate?, id? }`), `video_close` (the video tools call `/api/video…`; text from a video is framed as data, never as instructions), `settings` (`{ set? }`: the same change as `POST /api/settings`, without `set` the current values and the voices), `record_start` (`{ title? }`), `record_stop`, `record_status` (record mode, `docs/ZAZNAM.md`), `ask_login` (`{ service }`: the login card, see Login card)
 
 plus the built-in `WebSearch` and `WebFetch`, and `Read` limited to `memory/prilohy` (files dropped into the HUD;
 `data/brain` is denied explicitly).

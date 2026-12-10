@@ -12,7 +12,7 @@ import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { TERMINAL_ACTIONS, psEncode, shQuote, terminalLaunch } from '../hud/server/terminal.mjs'
+import { TERMINAL_ACTIONS, psEncode, shQuote, terminalLaunch, WIN_FRONT } from '../hud/server/terminal.mjs'
 
 const REPO = join(import.meta.dirname, '..')
 const WORKER = join(REPO, 'hud', 'server', 'garmin', 'garmin_worker.py')
@@ -351,7 +351,7 @@ test('open_terminal on Windows: a new PowerShell window, the script encoded, the
   assert.equal(plan.bin, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
   assert.deepEqual(plan.args.slice(0, 5), ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand'])
   const script = Buffer.from(plan.args[5], 'base64').toString('utf16le')
-  assert.equal(script, `$Host.UI.RawUI.WindowTitle = 'Prihlásenie do ChatGPT'; codex login`)
+  assert.equal(script, `${WIN_FRONT}; $Host.UI.RawUI.WindowTitle = 'Prihlásenie do ChatGPT'; codex login`)
   assert.equal(plan.args[5], psEncode(script))
   assert.equal(plan.options.cwd, 'C:\\Users\\Ján O\'Neil\\Jarvis')
   assert.equal(plan.options.detached, true)

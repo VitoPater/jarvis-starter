@@ -17,7 +17,9 @@ import { MEMORY_DIR } from './memory/index.mjs'
 import { WARMUP_TEXT, buildPersona, contextLine } from './persona.mjs'
 import { BRAIN_DIR, DATA_DIR, REPO, ROOT, errMsg, findBin, log, spawnBin, writeFileAtomic } from './util.mjs'
 
-export const CLAUDE = findBin('claude', { override: process.env.JARVIS_CLAUDE_BIN })
+let claudeFound = null
+/** The Claude CLI. Looked for again while it is missing, so installing it later needs no restart. */
+export const claudeBin = () => (claudeFound ??= findBin('claude', { override: process.env.JARVIS_CLAUDE_BIN }))
 export const MODEL = process.env.JARVIS_MODEL || 'sonnet'
 export const EFFORT = process.env.JARVIS_EFFORT || 'low'
 const TURN_TIMEOUT_MS = Number(process.env.JARVIS_TURN_TIMEOUT_MS || 150_000)
@@ -49,14 +51,18 @@ export function allowedTools() {
     ...MEMORY_TOOLS.map((t) => `mcp__memory__${t}`),
     'mcp__computer__open_app',
     'mcp__computer__open_url',
+    'mcp__computer__play_music',
     'mcp__computer__media',
     'mcp__computer__volume',
     'mcp__computer__screen_look',
     'mcp__computer__open_terminal',
     'mcp__jarvis-hud__hud_focus',
     'mcp__jarvis-hud__hud_card',
+    'mcp__jarvis-hud__hud_open',
     'mcp__jarvis-hud__hud_log',
     'mcp__jarvis-hud__show_media',
+    'mcp__jarvis-hud__camera_look',
+    'mcp__jarvis-hud__camera',
     'mcp__jarvis-hud__weather',
     'mcp__jarvis-hud__call_user',
     'mcp__jarvis-hud__agent_task',
@@ -170,8 +176,8 @@ export class Brain {
 
   async spawnProcess(reason) {
     if (this.proc) return
-    if (!CLAUDE) {
-      this.lastError = 'Claude Code CLI sa nenašiel. Nainštaluj ho a prihlás sa (claude), potom reštartuj HUD.'
+    if (!claudeBin()) {
+      this.lastError = 'Claude Code CLI sa nenašiel. Nainštaluj ho a prihlás sa (claude auth login), Jarvis ho potom nájde sám.'
       this.setState('error')
       return
     }
@@ -202,7 +208,7 @@ export class Brain {
     ]
     if (/opus/.test(MODEL)) args.push('--fallback-model', 'sonnet')
     const t0 = Date.now()
-    const proc = spawnBin(CLAUDE, args, { cwd: BRAIN_DIR, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+    const proc = spawnBin(claudeBin(), args, { cwd: BRAIN_DIR, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     this.proc = proc
     this.startedAt = t0
     this.turns = 0
@@ -357,14 +363,22 @@ export class Brain {
         this.authFailed = true
         this.lastError = SIGN_IN_TEXT
         log('brain', `prihlásenie: ${why.slice(0, 200)}`)
-      } else log('brain', `zahriaty za ${this.startMs} ms (api ${meta.apiMs} ms, cache zápis ${usage.cacheWrite}, čítanie ${usage.cacheRead})`)
+      } else {
+        // Signed in now: whatever the screen still says about the login (or an earlier crash) is over.
+        this.authFailed = false
+        this.lastError = null
+        log('brain', `zahriaty za ${this.startMs} ms (api ${meta.apiMs} ms, cache zápis ${usage.cacheWrite}, čítanie ${usage.cacheRead})`)
+      }
       if (this.state === 'starting') this.setState('ready')
       return
     }
     this.turns++
     if (!job.interrupted) {
-      if (msg.subtype === 'success' && !msg.is_error) job.sink.done(meta)
-      else {
+      if (msg.subtype === 'success' && !msg.is_error) {
+        // An answer came, so the old error (a login that ran out, a crash) no longer holds.
+        this.lastError = null
+        job.sink.done(meta)
+      } else {
         const text = msg.result || (Array.isArray(msg.errors) ? msg.errors.join('; ') : '') || `mozog skončil chybou (${msg.subtype})`
         if (NOT_SIGNED_IN.test(text)) {
           log('brain', `prihlásenie: ${text.slice(0, 200)}`)

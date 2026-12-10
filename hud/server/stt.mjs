@@ -58,8 +58,15 @@ const DIR = join(BRAIN_DIR, 'stt')
 const IDLE_MS = 15 * 60_000
 const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/aac': 'aac' }
 
-/** Vocabulary hint for Whisper: typical commands in the user's language. */
-export const STT_PROMPT = process.env.JARVIS_STT_PROMPT || 'Ahoj Jarvis, čo mám dnes v kalendári? Aké mám úlohy? Zapamätaj si, že. Otvor mi Spotify. Čo ma čaká zajtra? Ciele, projekty, denník.'
+/**
+ * Vocabulary hint for Whisper: typical commands in the user's language. Whisper copies the language of
+ * the hint, so a Slovak hint under Czech speech mixed the two ("spřipolopouze"): Czech gets its own.
+ */
+const PROMPTS = {
+  sk: 'Ahoj Jarvis, čo mám dnes v kalendári? Aké mám úlohy? Zapamätaj si, že. Otvor mi Spotify. Čo ma čaká zajtra? Ciele, projekty, denník.',
+  cs: 'Ahoj Jarvisi, co mám dnes v kalendáři? Jaké mám úkoly? Zapamatuj si, že. Otevři mi Spotify. Co mě čeká zítra? Cíle, projekty, deník.',
+}
+export const sttPrompt = (lang = effectiveLang()) => process.env.JARVIS_STT_PROMPT || PROMPTS[lang === 'cs' ? 'cs' : 'sk']
 
 let proc = null
 let ready = null
@@ -182,7 +189,7 @@ function touch() {
 }
 
 /** One request to the worker: the file is transcribed, the answer comes back by id. */
-async function ask(file, prompt = STT_PROMPT) {
+async function ask(file, prompt = sttPrompt()) {
   await start()
   touch()
   const id = `s${++seq}`
@@ -204,7 +211,7 @@ async function ask(file, prompt = STT_PROMPT) {
  * Prepis hotového súboru (wake stream, záznam). Súbor maže volajúci. `prompt` nahradí nápovedu
  * s povelmi (záznam dáva koniec doterajšieho prepisu, prázdny reťazec = bez nápovedy).
  */
-export const transcribeFile = (file, prompt) => ask(file, prompt ?? STT_PROMPT)
+export const transcribeFile = (file, prompt) => ask(file, prompt ?? sttPrompt())
 
 /** Zvuk (Buffer) → text. Súbor žije len počas prepisu. */
 export async function transcribeAudio(buffer, contentType = 'audio/webm') {

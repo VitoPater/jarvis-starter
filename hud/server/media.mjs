@@ -7,6 +7,7 @@
  * (then ffmpeg comes from PATH or JARVIS_FFMPEG_BIN).
  *
  *   probe(url)                         metadata: id, title, uploader, duration, chapters, thumbnail
+ *   searchYoutube(query)               the first videos of a YouTube search, nothing downloaded
  *   downloadAudio(url, outFile)        the audio as mp3
  *   downloadVideo(url, dir, opts)      one playable file (mp4 when possible), at most opts.maxHeight
  *   subtitles(url, langs, opts)        subtitles as segments [{ start, end, text }]
@@ -432,6 +433,27 @@ export async function probe(url, { signal = null, timeoutMs = 90_000 } = {}) {
     throw new MediaError('unsupported')
   }
   return slim(raw)
+}
+
+/**
+ * The first videos YouTube finds for a search („pusti na YouTube …“): [{ id, title, duration, live }].
+ * Nothing is downloaded. The words go to yt-dlp as the search itself (`ytsearchN:` after `--`), so
+ * they can never be read as an option or an address.
+ */
+export async function searchYoutube(query, { count = 5, signal = null, timeoutMs = 45_000 } = {}) {
+  const words = text(query, 200)
+  if (!words) throw new MediaError('url')
+  const n = Math.max(1, Math.min(10, Math.round(Number(count) || 5)))
+  const res = await ytdlp(['--flat-playlist', '--dump-single-json', '--playlist-items', `1:${n}`, '--', `ytsearch${n}:${words}`], { signal, timeoutMs, collect: 4_000_000 })
+  let raw
+  try {
+    raw = JSON.parse(res.stdout.toString('utf8'))
+  } catch {
+    throw new MediaError('unsupported')
+  }
+  return (Array.isArray(raw?.entries) ? raw.entries : [])
+    .map((e) => ({ id: String(e?.id ?? ''), title: text(e?.title, 200), duration: seconds(e?.duration), live: e?.live_status === 'is_live' || e?.live_status === 'is_upcoming' }))
+    .filter((e) => /^[\w-]{11}$/.test(e.id))
 }
 
 // ── downloads ───────────────────────────────────────────────────────────

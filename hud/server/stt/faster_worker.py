@@ -38,6 +38,9 @@ MODEL = os.environ.get("WHISPER_MODEL", "small")
 LANG = os.environ.get("JARVIS_LANG", "sk")
 DEVICE = "cuda" if os.environ.get("WHISPER_DEVICE", "cpu").lower() == "cuda" else "cpu"
 THREADS = int(os.environ.get("WHISPER_THREADS", "0") or 0)
+# On a processor a wider beam search costs about twice the time for little gain on short commands:
+# greedy decoding there, a beam of 3 on a graphics card. WHISPER_BEAM overrides both.
+BEAM = int(os.environ.get("WHISPER_BEAM", "0") or 0) or (3 if DEVICE == "cuda" else 1)
 
 
 def emit(obj: dict) -> None:
@@ -129,7 +132,7 @@ def main() -> None:
                 condition_on_previous_text=False,
                 initial_prompt=req.get("prompt") or None,
                 vad_filter=True,
-                beam_size=3,
+                beam_size=BEAM,
             )
             kept = [s.text.strip() for s in segments if s.no_speech_prob < 0.6 and s.avg_logprob > -1.0]
             emit({"id": req.get("id"), "ok": True, "text": " ".join(kept).strip(),
